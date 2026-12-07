@@ -278,6 +278,15 @@ function MathText({ text }: { text: string }) {
   );
 }
 
+// The current page lives in the URL (#/users, #/models...), so a refresh, a bookmark and the
+// browser's back button all land on the same page instead of resetting to the solver.
+type Tab = 'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'admins' | 'promos' | 'models';
+const TABS: Tab[] = ['dashboard', 'solver', 'courses', 'admin', 'users', 'admins', 'promos', 'models'];
+const tabFromHash = (): Tab => {
+  const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+  return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
+};
+
 export default function App({ userEmail = '', onSignOut, role = 'student' }: { userEmail?: string; onSignOut?: () => void; role?: string } = {}) {
   // The same explicit order the server enforces: owner > admin > professor > student. The tabs
   // below are only a courtesy; every action behind them is refused server-side by role rank.
@@ -299,7 +308,27 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
       return true;
     }
   });
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'admins' | 'promos' | 'models'>('solver');
+  const [activeTab, setActiveTab] = useState<Tab>(tabFromHash);
+
+  // A page someone may not see is never reached by typing its address: the guard sends them back.
+  useEffect(() => {
+    const needsOwner = activeTab === 'admins' || activeTab === 'promos' || activeTab === 'models';
+    if ((activeTab === 'users' && !isAdmin) || (needsOwner && !isOwner) || (activeTab === 'admin' && !canProfessorKB)) {
+      setActiveTab('solver');
+    }
+  }, [activeTab, isAdmin, isOwner, canProfessorKB]);
+
+  // Keep the address bar in step with the page, and follow the back/forward buttons.
+  useEffect(() => {
+    const want = '#/' + activeTab;
+    if (window.location.hash !== want) window.location.hash = want;
+  }, [activeTab]);
+
+  useEffect(() => {
+    const onHash = () => setActiveTab(tabFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   const [courses, setCourses] = useState<Course[]>(() => {
     const saved = localStorage.getItem('mathmate_courses');
