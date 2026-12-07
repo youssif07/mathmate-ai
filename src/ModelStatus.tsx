@@ -128,6 +128,18 @@ export default function ModelStatus() {
   const solvesToday = lanes.reduce((sum, l) => sum + l.solves, 0);
   const tokensToday = lanes.reduce((sum, l) => sum + l.tokens, 0);
   const busyLanes = lanes.filter((l) => l.solves > 0);
+  // Global capacity, built the way the owner asked for it: an estimate, and labelled as one.
+  // A lane with a hard cap gives today's leftover; monthly lanes give their remaining credit; the
+  // daily caps are multiplied for the month and the year. Uncapped lanes are named, not counted.
+  const capped = lanes.filter((l) => l.enabled && typeof l.daily_limit === 'number' && (l.daily_limit as number) > 0);
+  const monthlyLanes = capped.filter((l) => l.reset_period === 'month');
+  const dailyLanes = capped.filter((l) => l.reset_period !== 'month');
+  const dailyCapSum = dailyLanes.reduce((sum, l) => sum + (l.daily_limit as number), 0);
+  const monthlyLeft = monthlyLanes.reduce((sum, l) => sum + Math.max((l.daily_limit as number) - l.solves, 0), 0);
+  const todayLeft = dailyLanes.reduce((sum, l) => sum + Math.max((l.daily_limit as number) - l.solves, 0), 0) + monthlyLeft;
+  const monthLeft = dailyCapSum * 30 + monthlyLeft;
+  const yearLeft = dailyCapSum * 365 + monthlyLeft;
+  const uncappedLanes = lanes.filter((l) => l.enabled && (!l.daily_limit || l.daily_limit <= 0)).map((l) => l.label);
   const idleLanes = lanes.length - busyLanes.length;
   const working = rows.filter((r) => r.status === 'ok').length;
   const failing = rows.filter((r) => r.status === 'fail').length;
@@ -163,6 +175,29 @@ export default function ModelStatus() {
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Check now
         </button>
+      </div>
+
+      <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        <div className="text-[11px] uppercase tracking-wide text-slate-500">Remaining solves (estimated)</div>
+        <div className="grid grid-cols-3 gap-3 mt-1">
+          <div>
+            <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">{n(todayLeft)}</div>
+            <div className="text-[11px] text-slate-500">today</div>
+          </div>
+          <div>
+            <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">{n(monthLeft)}</div>
+            <div className="text-[11px] text-slate-500">this month</div>
+          </div>
+          <div>
+            <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">{n(yearLeft)}</div>
+            <div className="text-[11px] text-slate-500">this year</div>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-500 mt-1.5">
+          Estimated from each lane's cap minus what it has used today; the month and year multiply the daily caps and
+          add whatever monthly credit is left.
+          {uncappedLanes.length > 0 ? ` Not counted, no hard cap: ${uncappedLanes.join(', ')}.` : ''}
+        </p>
       </div>
 
       {upstream && (

@@ -73,6 +73,7 @@ const sentence = (a: AuditRow) => {
     const label = PERM_LABEL[perm] || perm;
     return `${who} ${to === 'true' ? 'gave' : 'removed'} the "${label}" permission ${to === 'true' ? 'to' : 'from'} ${whom}`;
   }
+  if (a.action === 'create_promo') return `${who} made the code ${whom} (${to})`;
   if (a.action === 'appoint_admin') return `${who} made ${whom} an admin (was ${from})`;
   if (a.action === 'remove_admin') return `${who} removed admin from ${whom} (now ${to})`;
   if (a.action === 'reset_usage') return `${who} reset the daily usage counter of ${whom} (was ${from})`;
