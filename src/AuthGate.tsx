@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma } from 'lucide-react';
+import { CREDIT } from './credit';
 
 interface AuthGateProps {
   children: (props: { email: string; role: string; roleReady?: boolean; signOut: () => Promise<void> }) => React.ReactNode;
@@ -160,6 +161,8 @@ export default function AuthGate({ children }: AuthGateProps) {
           <div>
             <div className="text-base font-bold text-slate-900 dark:text-slate-100">MathMate AI</div>
             <div className="text-[11px] text-slate-500">Professor-Style Math Tutor</div>
+            <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">{CREDIT.en}</div>
+            <div className="text-[10px] text-slate-400 dark:text-slate-500" dir="rtl">{CREDIT.ar}</div>
           </div>
         </div>
 

@@ -29,6 +29,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
+import { CREDIT } from './credit';
 import { splitProblems } from './lib/splitProblems';
 import AdminUsers from './AdminUsers';
 import AdminAdmins from './AdminAdmins';
@@ -1875,6 +1876,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
             )}
           </div>
         )}
+        <footer className="mt-10 pb-6 text-center text-[11px] text-slate-500 dark:text-slate-400">
+          {lang === 'ar' ? CREDIT.ar : CREDIT.en}
+        </footer>
       </main>
     </div>
   );
