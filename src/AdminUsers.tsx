@@ -66,11 +66,14 @@ const fmtDate = (iso: string | null) => {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 };
 
-const limitLabel = (r: Row) => (r.effective_limit < 0 ? 'Unlimited' : String(r.effective_limit));
+const limitLabel = (r: Row, ar = false) => (r.effective_limit < 0 ? (ar ? 'غير محدود' : 'Unlimited') : String(r.effective_limit));
 
 const UI_RANK: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
 
-export default function AdminUsers({ role }: { role: string }) {
+export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?: string }) {
+  // The page is bilingual; stored data (emails, roles) stays as it is in the database.
+  const ar = lang === 'ar';
+  const t = (en: string, arText: string) => (ar ? arText : en);
   // Same order as the server: an owner keeps every control, an admin gets the two actions only.
   const rank = UI_RANK[String(role || '').toLowerCase()] ?? 1;
   const isAdmin = rank >= 3;
@@ -227,12 +230,12 @@ export default function AdminUsers({ role }: { role: string }) {
   };
 
   const activeLabel = (iso: string | null): { text: string; tone: 'good' | 'warn' | 'bad' } => {
-    if (!iso) return { text: 'Never signed in', tone: 'bad' };
+    if (!iso) return { text: t('Never signed in', 'لم يسجّل دخول أبدًا'), tone: 'bad' };
     const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
-    if (days <= 0) return { text: 'Active today', tone: 'good' };
-    if (days === 1) return { text: 'Active yesterday', tone: 'good' };
-    if (days <= 7) return { text: `Active ${days} days ago`, tone: 'warn' };
-    return { text: `Inactive ${days} days`, tone: 'bad' };
+    if (days <= 0) return { text: t('Active today', 'نشط اليوم'), tone: 'good' };
+    if (days === 1) return { text: t('Active yesterday', 'نشط أمس'), tone: 'good' };
+    if (days <= 7) return { text: ar ? `نشط من ${days} أيام` : `Active ${days} days ago`, tone: 'warn' };
+    return { text: ar ? `غير نشط من ${days} يوم` : `Inactive ${days} days`, tone: 'bad' };
   };
 
   const shown = rows.filter((r) => {
@@ -255,32 +258,34 @@ export default function AdminUsers({ role }: { role: string }) {
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Users className="w-5 h-5 text-indigo-600" />
-          <h2 className="text-lg font-bold">Users</h2>
+          <h2 className="text-lg font-bold">{t('Users', 'المستخدمون')}</h2>
         </div>
         <button
           onClick={() => void load()}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium"
         >
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          <RefreshCw className="w-3.5 h-3.5" /> {t('Refresh', 'تحديث')}
         </button>
       </div>
 
       <p className="text-[11px] text-slate-500">
-        Supabase stores passwords as hashes, so no one, admin included, can read an existing one. The per-user action
-        below sets a brand new password and shows it to you once to pass on. It is a reset, not a reveal.
+        {t(
+          'Supabase stores passwords as hashes, so no one, admin included, can read an existing one. The per-user action below sets a brand new password and shows it to you once to pass on. It is a reset, not a reveal.',
+          'قاعدة البيانات تخزّن كلمات المرور مشفّرة، فمفيش حد - ولا المشرف - يقدر يقرأ كلمة مرور موجودة. الزر الموجود أمام كل مستخدم بيعمل كلمة مرور جديدة ويعرضها لك مرة واحدة لتمررها له. ده إعادة تعيين، مش كشف لكلمة المرور القديمة.',
+        )}
       </p>
 
       {fresh && (
         <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-indigo-800 dark:text-indigo-200">
-              <KeyRound className="w-4 h-4" /> New password for {fresh.email}
+              <KeyRound className="w-4 h-4" /> {t('New password for', 'كلمة مرور جديدة لـ')} {fresh.email}
             </div>
             <button
               onClick={() => setFresh(null)}
               className="text-[11px] text-indigo-700 dark:text-indigo-300 underline"
             >
-              Done
+              {t('Done', 'تم')}
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -295,24 +300,26 @@ export default function AdminUsers({ role }: { role: string }) {
               className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
             >
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copied ? 'Copied' : 'Copy'}
+              {copied ? t('Copied', 'تم النسخ') : t('Copy', 'نسخ')}
             </button>
           </div>
           <p className="text-[11px] text-indigo-800 dark:text-indigo-200">
-            This replaced the old password and will not be shown again after you close it. Send it to the student
-            yourself; nothing here stores it.
+            {t(
+              'This replaced the old password and will not be shown again after you close it. Send it to the student yourself; nothing here stores it.',
+              'دي بتحل محل كلمة المرور القديمة ومش هتظهر تاني بعد ما تقفل. ابعت الكلمة للطالب بنفسك؛ مفيش حاجة هنا بتحتفظ بيها.',
+            )}
           </p>
         </div>
       )}
 
       {counts && (
         <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-          {card('Total users', counts.total)}
-          {card('Students', counts.students)}
-          {card('University', counts.university)}
-          {card('Professors', counts.professors)}
-          {card('Admins', counts.admins)}
-          {card('Solves today', counts.solves_today)}
+          {card(t('Total users', 'إجمالي المستخدمين'), counts.total)}
+          {card(t('Students', 'الطلاب'), counts.students)}
+          {card(t('University', 'جامعي'), counts.university)}
+          {card(t('Professors', 'الأساتذة'), counts.professors)}
+          {card(t('Admins', 'المشرفون'), counts.admins)}
+          {card(t('Solves today', 'حلول اليوم'), counts.solves_today)}
         </div>
       )}
 
@@ -330,10 +337,12 @@ export default function AdminUsers({ role }: { role: string }) {
       {!isAdmin && (
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm text-slate-600 dark:text-slate-300">
           <div className="flex items-center gap-2 font-semibold mb-1">
-            <ShieldCheck className="w-4 h-4 text-indigo-600" /> Professor view
+            <ShieldCheck className="w-4 h-4 text-indigo-600" /> {t('Professor view', 'عرض الأستاذ')}
           </div>
-          These are the site-wide counts. The per-user list, emails and limits are admin-only; the knowledge base is
-          on the Professor Admin KB page.
+          {t(
+            'These are the site-wide counts. The per-user list, emails and limits are admin-only; the knowledge base is on the Professor Admin KB page.',
+            'دي أرقام الموقع كله. قائمة المستخدمين والإيميلات والحدود للمشرفين فقط؛ ملفات الأستاذ موجودة في صفحة إدارة ملفات الأستاذ.',
+          )}
         </div>
       )}
 
@@ -350,7 +359,7 @@ export default function AdminUsers({ role }: { role: string }) {
                     : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                 }`}
               >
-                {f}
+                {t(f, ({ all: 'الكل', student: 'طالب', university: 'جامعي', professor: 'أستاذ', admin: 'مشرف', guests: 'الضيوف' } as Record<string, string>)[f] || f)}
               </button>
             ))}
           </div>
@@ -366,36 +375,36 @@ export default function AdminUsers({ role }: { role: string }) {
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500">
                   <tr>
-                    <th className="text-left px-2 py-2 font-semibold">Guest IP</th>
-                    <th className="text-left px-2 py-2 font-semibold">Role</th>
-                    <th className="text-left px-2 py-2 font-semibold">Tier</th>
-                    <th className="text-left px-2 py-2 font-semibold">Solves</th>
-                    <th className="text-left px-2 py-2 font-semibold">Daily limit</th>
-                    <th className="text-left px-2 py-2 font-semibold">Remaining</th>
-                    <th className="text-left px-2 py-2 font-semibold">First seen</th>
-                    <th className="text-left px-2 py-2 font-semibold">Last active</th>
-                    <th className="text-left px-2 py-2 font-semibold">Status</th>
-                    <th className="text-left px-2 py-2 font-semibold">Controls</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Guest IP', 'IP الزائر')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Role', 'الدور')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Tier', 'الفئة')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Solves', 'الحلول')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Daily limit', 'الحد اليومي')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Remaining', 'المتبقي')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('First seen', 'أول ظهور')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Last active', 'آخر نشاط')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Status', 'الحالة')}</th>
+                    <th className="text-left px-2 py-2 font-semibold">{t('Controls', 'التحكم')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {guests.map((g) => (
                     <tr key={g.token} className="border-t border-slate-100 dark:border-slate-800">
                       <td className="px-2 py-2 font-mono text-slate-800 dark:text-slate-200 max-w-[170px]">
-                        {g.ip || 'no IP'}
+                        {g.ip || t('no IP', 'بدون IP')}
                         {g.banned && (
                           <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
-                            banned
+                            {t('banned', 'محظور')}
                           </span>
                         )}
                         <div className="text-[10px] text-slate-400 truncate max-w-[165px]" title={g.user_agent || ''}>
-                          {g.user_agent || 'unknown device'}
+                          {g.user_agent || t('unknown device', 'جهاز غير معروف')}
                         </div>
                       </td>
-                      <td className="px-2 py-2 capitalize">guest</td>
-                      <td className="px-2 py-2 capitalize">guest</td>
+                      <td className="px-2 py-2 capitalize">{t('guest', 'زائر')}</td>
+                      <td className="px-2 py-2 capitalize">{t('guest', 'زائر')}</td>
                       <td className="px-2 py-2">{g.solves}</td>
-                      <td className="px-2 py-2">2 / session</td>
+                      <td className="px-2 py-2">{t('2 / session', '٢ لكل جلسة')}</td>
                       <td className="px-2 py-2 text-slate-500">—</td>
                       <td className="px-2 py-2">{fmtDate(g.first_seen)}</td>
                       <td className="px-2 py-2">{fmtDate(g.last_seen)}</td>
@@ -405,7 +414,7 @@ export default function AdminUsers({ role }: { role: string }) {
                             g.banned ? 'text-rose-600' : Date.now() - new Date(g.last_seen).getTime() < 86400000 ? 'text-emerald-600' : 'text-amber-600'
                           }`}
                         >
-                          {g.banned ? 'Banned' : Date.now() - new Date(g.last_seen).getTime() < 86400000 ? 'Active today' : 'Idle'}
+                          {g.banned ? t('Banned', 'محظور') : Date.now() - new Date(g.last_seen).getTime() < 86400000 ? t('Active today', 'نشط اليوم') : t('Idle', 'غير نشط')}
                         </span>
                       </td>
                       <td className="px-2 py-2">
@@ -419,7 +428,7 @@ export default function AdminUsers({ role }: { role: string }) {
                               : 'border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
                           }`}
                         >
-                          <Ban className="w-3 h-3" /> {g.banned ? 'Unban' : 'Ban'}
+                          <Ban className="w-3 h-3" /> {g.banned ? t('Unban', 'رفع الحظر') : t('Ban', 'حظر')}
                         </button>
                       </td>
                     </tr>
@@ -427,7 +436,7 @@ export default function AdminUsers({ role }: { role: string }) {
                   {!guests.length && (
                     <tr>
                       <td colSpan={10} className="px-3 py-6 text-center text-slate-500">
-                        No guest sessions recorded yet. A row appears the first time someone solves without signing in.
+                        {t('No guest sessions recorded yet. A row appears the first time someone solves without signing in.', 'لا توجد جلسات زوار مسجلة بعد. يظهر سطر أول مرة يحل فيها حد بدون تسجيل دخول.')}
                       </td>
                     </tr>
                   )}
@@ -440,16 +449,16 @@ export default function AdminUsers({ role }: { role: string }) {
             <table className="w-full text-xs">
               <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500">
                 <tr>
-                  <th className="text-left px-2 py-2 font-semibold">Email</th>
-                  <th className="text-left px-2 py-2 font-semibold">Role</th>
-                  <th className="text-left px-2 py-2 font-semibold">Tier</th>
-                  <th className="text-left px-2 py-2 font-semibold">Used today</th>
-                  <th className="text-left px-2 py-2 font-semibold">Daily limit</th>
-                  <th className="text-left px-2 py-2 font-semibold">Remaining</th>
-                  <th className="text-left px-2 py-2 font-semibold">Joined</th>
-                  <th className="text-left px-2 py-2 font-semibold">Last active</th>
-                  <th className="text-left px-2 py-2 font-semibold">Status</th>
-                  <th className="text-left px-2 py-2 font-semibold">Controls</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Email', 'البريد')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Role', 'الدور')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Tier', 'الفئة')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Used today', 'المستخدم اليوم')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Daily limit', 'الحد اليومي')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Remaining', 'المتبقي')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Joined', 'تاريخ الانضمام')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Last active', 'آخر نشاط')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Status', 'الحالة')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Controls', 'التحكم')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -461,7 +470,7 @@ export default function AdminUsers({ role }: { role: string }) {
                       <div className="flex flex-wrap gap-1 mt-0.5">
                       {r.banned && (
                         <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
-                          banned
+                          {t('banned', 'محظور')}
                         </span>
                       )}
                       {r.email_unverified && (
@@ -469,7 +478,7 @@ export default function AdminUsers({ role }: { role: string }) {
                           className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold uppercase"
                           title="The email address was never confirmed. The account cannot solve until it is confirmed or you let it in."
                         >
-                          unverified
+                          {t('unverified', 'غير مؤكد')}
                         </span>
                       )}
                       </div>
@@ -478,15 +487,15 @@ export default function AdminUsers({ role }: { role: string }) {
                     <td className="px-2 py-2 capitalize">{r.tier}</td>
                     <td className="px-2 py-2">{r.solves_today}</td>
                     <td className="px-2 py-2">
-                      {limitLabel(r)}
+                      {limitLabel(r, ar)}
                       {r.override_limit !== null && (
-                        <span className="ml-1 text-[10px] text-indigo-600 font-semibold">override</span>
+                        <span className="ml-1 text-[10px] text-indigo-600 font-semibold">{t('override', 'استثناء')}</span>
                       )}
                     </td>
                     <td className="px-2 py-2 font-semibold text-slate-800 dark:text-slate-200">
-                      {r.effective_limit < 0 ? 'Unlimited' : `${Math.max(0, r.remaining)} left`}
+                      {r.effective_limit < 0 ? t('Unlimited', 'غير محدود') : ar ? `${Math.max(0, r.remaining)} متبقي` : `${Math.max(0, r.remaining)} left`}
                       {r.bonus > 0 && (
-                        <span className="ml-1 text-[10px] text-emerald-600 font-semibold">+{r.bonus} promo</span>
+                        <span className="ml-1 text-[10px] text-emerald-600 font-semibold">+{r.bonus} {t('promo', 'برومو')}</span>
                       )}
                     </td>
                     <td className="px-2 py-2">{fmtDate(r.joined)}</td>
@@ -509,7 +518,7 @@ export default function AdminUsers({ role }: { role: string }) {
                         <input
                           value={draft[r.user_id] ?? ''}
                           onChange={(e) => setDraft((d) => ({ ...d, [r.user_id]: e.target.value }))}
-                          placeholder="limit / unlimited"
+                          placeholder={t('limit / unlimited', 'حد / غير محدود')}
                           inputMode="text"
                           className="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
@@ -518,14 +527,14 @@ export default function AdminUsers({ role }: { role: string }) {
                           disabled={busy === r.user_id + ':limit'}
                           className="px-2 py-1 rounded bg-indigo-600 text-white font-semibold disabled:opacity-50"
                         >
-                          Set limit
+                          {t('Set limit', 'تعيين الحد')}
                         </button>
                         <button
                           onClick={() => resetUsage(r)}
                           disabled={busy === r.user_id + ':reset'}
                           className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 font-semibold disabled:opacity-50"
                         >
-                          Reset today
+                          {t('Reset today', 'تصفير اليوم')}
                         </button>
                         {r.email_unverified && (
                           <button
@@ -540,7 +549,7 @@ export default function AdminUsers({ role }: { role: string }) {
                             title="Confirms this address for them, so the account can sign in without the email link. One way: it cannot be un-confirmed."
                             className="px-2 py-1 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 font-semibold disabled:opacity-50"
                           >
-                            Let in
+                            {t('Let in', 'اسمح بالدخول')}
                           </button>
                         )}
                         {r.allow_unverified && (
@@ -548,7 +557,7 @@ export default function AdminUsers({ role }: { role: string }) {
                             className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase"
                             title="An owner or admin confirmed this address by hand instead of the user clicking the link."
                           >
-                            let in by staff
+                            {t('let in by staff', 'مسموح من الفريق')}
                           </span>
                         )}
                         <button
@@ -557,13 +566,13 @@ export default function AdminUsers({ role }: { role: string }) {
                           className="px-2 py-1 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 font-semibold disabled:opacity-50"
                           title="Sets a new password and shows it once. It cannot show the existing one."
                         >
-                          Reset password
+                          {t('Reset password', 'إعادة تعيين كلمة المرور')}
                         </button>
                         <button
                           onClick={() => void loadActivity(r)}
                           className="flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 font-semibold"
                         >
-                          <Activity className="w-3 h-3" /> {openUser === r.user_id ? 'Hide' : 'Activity'}
+                          <Activity className="w-3 h-3" /> {openUser === r.user_id ? t('Hide', 'إخفاء') : t('Activity', 'النشاط')}
                         </button>
                         <button
                           onClick={() => toggleBan(r)}
@@ -575,7 +584,7 @@ export default function AdminUsers({ role }: { role: string }) {
                               : 'border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
                           }`}
                         >
-                          <Ban className="w-3 h-3" /> {r.banned ? 'Unban' : 'Ban'}
+                          <Ban className="w-3 h-3" /> {r.banned ? t('Unban', 'رفع الحظر') : t('Ban', 'حظر')}
                         </button>
                         <select
                           value={r.role === 'owner' ? 'owner' : r.role === 'admin' ? 'admin' : r.role === 'professor' ? 'professor' : r.tier === 'university' ? 'university' : 'student'}
@@ -596,22 +605,22 @@ export default function AdminUsers({ role }: { role: string }) {
                     <tr className="bg-slate-50 dark:bg-slate-900/60">
                       <td colSpan={10} className="px-3 py-3">
                         {!acts[r.user_id] ? (
-                          <span className="text-slate-500">Loading activity…</span>
+                          <span className="text-slate-500">{t('Loading activity…', 'جارٍ تحميل النشاط…')}</span>
                         ) : !acts[r.user_id].length ? (
-                          <span className="text-slate-500">No solves recorded for this account.</span>
+                          <span className="text-slate-500">{t('No solves recorded for this account.', 'لا توجد حلول مسجلة لهذا الحساب.')}</span>
                         ) : (
                           <div className="space-y-1.5">
                             <div className="font-semibold text-slate-700 dark:text-slate-200">
-                              Last {acts[r.user_id].length} solves
+                              {ar ? `آخر ${acts[r.user_id].length} حل` : `Last ${acts[r.user_id].length} solves`}
                             </div>
                             <table className="w-full text-[11px]">
                               <thead className="text-slate-500">
                                 <tr>
-                                  <th className="text-left py-1 pr-3 font-semibold">When</th>
-                                  <th className="text-left py-1 pr-3 font-semibold">Question</th>
-                                  <th className="text-left py-1 pr-3 font-semibold">Course</th>
-                                  <th className="text-left py-1 pr-3 font-semibold">Lane</th>
-                                  <th className="text-left py-1 pr-3 font-semibold">IP</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">{t('When', 'الوقت')}</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">{t('Question', 'السؤال')}</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">{t('Course', 'المقرر')}</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">{t('Lane', 'المسار')}</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">{t('IP', 'IP')}</th>
                                   <th className="text-left py-1 font-semibold" />
                                 </tr>
                               </thead>
@@ -636,7 +645,7 @@ export default function AdminUsers({ role }: { role: string }) {
                                           }}
                                           className="px-2 py-0.5 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-semibold"
                                         >
-                                          Ban this IP
+                                          {t('Ban this IP', 'احظر هذا IP')}
                                         </button>
                                       )}
                                     </td>
@@ -654,7 +663,7 @@ export default function AdminUsers({ role }: { role: string }) {
                 {!shown.length && (
                   <tr>
                     <td colSpan={10} className="px-3 py-6 text-center text-slate-500">
-                      No users match this filter.
+                      {t('No users match this filter.', 'لا يوجد مستخدمون مطابقون لهذا الفلتر.')}
                     </td>
                   </tr>
                 )}
@@ -664,15 +673,17 @@ export default function AdminUsers({ role }: { role: string }) {
           )}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
             <div className="flex items-center gap-2 text-sm font-bold">
-              <Ban className="w-4 h-4 text-rose-600" /> IP bans
+              <Ban className="w-4 h-4 text-rose-600" /> {t('IP bans', 'حظر عناوين IP')}
             </div>
             <p className="text-[11px] text-slate-500">
-              An IP ban refuses solves for everyone on that address, signed in or not, so it covers guests too. Lift it
-              here when it has done its job.
+              {t(
+                'An IP ban refuses solves for everyone on that address, signed in or not, so it covers guests too. Lift it here when it has done its job.',
+                'حظر العنوان يمنع الحل لكل من يستخدمه، مسجّل أو زائر. ارفع الحظر من هنا بعد ما ينتهي غرضه.',
+              )}
             </p>
             <div className="flex flex-wrap items-end gap-2">
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] text-slate-500">IP address</label>
+                <label className="text-[11px] text-slate-500">{t('IP address', 'عنوان IP')}</label>
                 <input
                   value={ipDraft}
                   onChange={(e) => setIpDraft(e.target.value)}
@@ -681,7 +692,7 @@ export default function AdminUsers({ role }: { role: string }) {
                 />
               </div>
               <div className="flex flex-col gap-1 flex-1 min-w-[200px]">
-                <label className="text-[11px] text-slate-500">Note (optional, kept in the audit log)</label>
+                <label className="text-[11px] text-slate-500">{t('Note (optional, kept in the audit log)', 'ملاحظة (اختياري، تُحفظ في سجل التدقيق)')}</label>
                 <input
                   value={ipNote}
                   onChange={(e) => setIpNote(e.target.value)}
@@ -694,18 +705,18 @@ export default function AdminUsers({ role }: { role: string }) {
                 disabled={busy === 'ip:' + ipDraft.trim()}
                 className="px-3 py-1.5 rounded bg-rose-600 text-white text-xs font-semibold disabled:opacity-50"
               >
-                Ban IP
+                {t('Ban IP', 'احظر العنوان')}
               </button>
             </div>
             {ips.length ? (
               <table className="w-full text-[11px]">
                 <thead className="text-slate-500">
                   <tr>
-                    <th className="text-left py-1 pr-3 font-semibold">IP</th>
+                    <th className="text-left py-1 pr-3 font-semibold">{t('IP', 'IP')}</th>
                     <th className="text-left py-1 pr-3 font-semibold">State</th>
                     <th className="text-left py-1 pr-3 font-semibold">Note</th>
                     <th className="text-left py-1 pr-3 font-semibold">Banned</th>
-                    <th className="text-left py-1 font-semibold">Controls</th>
+                    <th className="text-left py-1 font-semibold">{t('Controls', 'التحكم')}</th>
                   </tr>
                 </thead>
                 <tbody>

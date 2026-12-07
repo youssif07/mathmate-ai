@@ -1957,7 +1957,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           </div>
         )}
 
-        {activeTab === 'users' && isAdmin && <AdminUsers role={role} />}
+        {activeTab === 'users' && isAdmin && <AdminUsers role={role} lang={lang} />}
         {activeTab === 'admins' && isOwner && <AdminAdmins />}
         {activeTab === 'promos' && isOwner && <PromoCodes />}
 
