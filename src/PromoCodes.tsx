@@ -6,6 +6,7 @@ type PromoRow = {
   code: string;
   problems: number;
   hours: number;
+  duration_seconds: number | null;
   max_accounts: number;
   used_count: number;
   expires_at: string;
@@ -16,12 +17,18 @@ type PromoRow = {
 const fmtWhen = (iso: string) => {
   if (!iso) return 'never';
   const d = new Date(iso);
-  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 };
 
 export default function PromoCodes() {
   const [promos, setPromos] = useState<PromoRow[]>([]);
-  const [form, setForm] = useState({ code: '', problems: '10', hours: '24', accounts: '1' });
+  const [form, setForm] = useState({ code: '', problems: '10', duration: '24', unit: 'hours', accounts: '1' });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -43,7 +50,7 @@ export default function PromoCodes() {
   const create = async () => {
     const code = form.code.trim().toUpperCase();
     const problems = Number(form.problems);
-    const hours = Number(form.hours);
+    const duration = Number(form.duration);
     const accounts = Number(form.accounts);
     setErr(null);
     setNote(null);
@@ -51,16 +58,22 @@ export default function PromoCodes() {
       setErr('Give the code a name.');
       return;
     }
-    if (!Number.isFinite(problems) || problems <= 0 || !Number.isFinite(hours) || hours <= 0 || !Number.isFinite(accounts) || accounts <= 0) {
-      setErr('Problems, hours and accounts all need to be numbers above zero.');
+    if (!Number.isFinite(problems) || problems <= 0 || !Number.isFinite(duration) || duration <= 0 || !Number.isFinite(accounts) || accounts <= 0) {
+      setErr('Problems, duration and accounts all need to be numbers above zero.');
       return;
     }
     setBusy(true);
-    const { error } = await supabase!.rpc('owner_create_promo', { p_code: code, p_problems: problems, p_hours: hours, p_max_accounts: accounts });
+    const { error } = await supabase!.rpc('owner_create_promo', {
+      p_code: code,
+      p_problems: problems,
+      p_duration: duration,
+      p_unit: form.unit,
+      p_max_accounts: accounts,
+    });
     if (error) setErr(error.message);
     else {
-      setNote(`Code ${code} is live: ${problems} problems, valid for ${hours} hours, for ${accounts} account(s).`);
-      setForm({ code: '', problems: '10', hours: '24', accounts: '1' });
+      setNote(`Code ${code} is live: ${problems} problems, valid for ${duration} ${form.unit}, for ${accounts} account(s).`);
+      setForm({ code: '', problems: '10', duration: '24', unit: 'hours', accounts: '1' });
       await load();
     }
     setBusy(false);
@@ -117,12 +130,23 @@ export default function PromoCodes() {
             />
           </label>
           <label className="text-[11px] text-slate-500 dark:text-slate-400">
-            Hours
-            <input
-              value={form.hours}
-              onChange={(e) => setForm({ ...form, hours: e.target.value })}
-              className="block mt-0.5 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-20"
-            />
+            Duration
+            <span className="flex items-center gap-1 mt-0.5">
+              <input
+                value={form.duration}
+                onChange={(e) => setForm({ ...form, duration: e.target.value })}
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-20"
+              />
+              <select
+                value={form.unit}
+                onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+              >
+                <option value="seconds">seconds</option>
+                <option value="minutes">minutes</option>
+                <option value="hours">hours</option>
+              </select>
+            </span>
           </label>
           <label className="text-[11px] text-slate-500 dark:text-slate-400">
             Accounts
@@ -146,7 +170,7 @@ export default function PromoCodes() {
               <tr>
                 <th className="text-left py-1.5 font-semibold">Code</th>
                 <th className="text-right py-1.5 font-semibold">Problems</th>
-                <th className="text-right py-1.5 font-semibold">Hours</th>
+                <th className="text-right py-1.5 font-semibold">Lasts</th>
                 <th className="text-right py-1.5 font-semibold">Used</th>
                 <th className="text-left py-1.5 font-semibold pl-4">Expires</th>
                 <th className="text-left py-1.5 font-semibold pl-4">State</th>
@@ -157,7 +181,9 @@ export default function PromoCodes() {
                 <tr key={c.code} className="border-t border-slate-100 dark:border-slate-800">
                   <td className="py-1.5 font-semibold text-slate-800 dark:text-slate-200">{c.code}</td>
                   <td className="py-1.5 text-right">{c.problems}</td>
-                  <td className="py-1.5 text-right">{c.hours}</td>
+                  <td className="py-1.5 text-right">
+                    {c.duration_seconds ? `${c.duration_seconds}s` : `${c.hours} h`}
+                  </td>
                   <td className="py-1.5 text-right">
                     {c.used_count} of {c.max_accounts}
                   </td>

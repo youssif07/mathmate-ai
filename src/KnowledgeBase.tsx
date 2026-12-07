@@ -1,8 +1,17 @@
 import { useEffect, useState, useCallback } from 'react';
-import { FileText, RefreshCw, Trash2, X } from 'lucide-react';
+import { FileText, RefreshCw, Trash2, X, Download, Upload } from 'lucide-react';
 import { supabase } from './lib/supabase';
 
-type DocRow = { id: string; course_id: string; title: string; chars: number; uploaded_at: string };
+type DocRow = {
+  id: string;
+  course_id: string;
+  title: string;
+  chars: number;
+  uploaded_at: string;
+  file_name: string | null;
+  file_path: string | null;
+  byte_size: number | null;
+};
 
 const kb = (bytes: number) => (bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`);
 const fmt = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -17,6 +26,8 @@ export default function KnowledgeBase({ role }: { role: string }) {
   const [note, setNote] = useState<string | null>(null);
   const [open, setOpen] = useState<{ id: string; title: string; text: string } | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadCourse, setUploadCourse] = useState('');
 
   const load = useCallback(async () => {
     if (!supabase) {
@@ -32,11 +43,57 @@ export default function KnowledgeBase({ role }: { role: string }) {
     void load();
   }, [load]);
 
-  const openDoc = async (row: DocRow) => {
+  // Download serves the file that was actually uploaded, byte for byte, under its original name.
+  // Rows that only ever held transcribed text have no file, and say so instead of showing text.
+  const downloadDoc = async (row: DocRow) => {
     if (!supabase) return;
-    const { data, error } = await supabase.rpc('staff_document_text', { doc_id: row.id });
+    setErr(null);
+    setNote(null);
+    if (!row.file_path) {
+      setErr(`"${row.title}" has no original file: this row only holds transcribed text. Upload the original PDF to make it downloadable.`);
+      return;
+    }
+    const { data, error } = await supabase.storage
+      .from('course-files')
+      .createSignedUrl(row.file_path, 120, { download: row.file_name || row.title });
+    if (error || !data?.signedUrl) {
+      setErr(error?.message || 'The download link could not be made.');
+      return;
+    }
+    window.open(data.signedUrl, '_blank');
+  };
+
+  const uploadFile = async (file: File, courseId: string) => {
+    if (!supabase) return;
+    setErr(null);
+    setNote(null);
+    if (!courseId) {
+      setErr('Pick the course this file belongs to first.');
+      return;
+    }
+    setUploading(true);
+    const safe = file.name.split('/').pop() || 'file.pdf';
+    const path = `${courseId}/${Date.now()}-${safe}`;
+    const up = await supabase.storage.from('course-files').upload(path, file, { contentType: file.type || 'application/octet-stream', upsert: false });
+    if (up.error) {
+      setErr(up.error.message);
+      setUploading(false);
+      return;
+    }
+    const { error } = await supabase.rpc('staff_attach_document', {
+      p_course_id: courseId,
+      p_title: safe,
+      p_file_path: path,
+      p_file_name: safe,
+      p_mime: file.type || 'application/octet-stream',
+      p_bytes: file.size,
+    });
     if (error) setErr(error.message);
-    else setOpen({ id: row.id, title: `${row.course_id.toUpperCase()} — ${row.title}`, text: String(data || '') });
+    else {
+      setNote(`Stored "${safe}" (${kb(file.size)}). Download returns this exact file.`);
+      await load();
+    }
+    setUploading(false);
   };
 
   const removeDoc = async (row: DocRow) => {
@@ -52,12 +109,43 @@ export default function KnowledgeBase({ role }: { role: string }) {
     }
   };
 
-  const courses = Array.from(new Set(rows.map((r) => r.course_id))).sort();
+  const courseOptions = Array.from(new Set([...rows.map((r) => r.course_id), 'mat112', 'mat114', 'aie111'])).sort();  const courses = Array.from(new Set(rows.map((r) => r.course_id))).sort();
   const shown = course === 'all' ? rows : rows.filter((r) => r.course_id === course);
   const totalChars = rows.reduce((sum, r) => sum + r.chars, 0);
 
   return (
     <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+      <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
+        <span className="text-xs font-semibold flex items-center gap-1.5">
+          <Upload className="w-3.5 h-3.5" /> Upload the original file
+        </span>
+        <select
+          value={uploadCourse}
+          onChange={(e) => setUploadCourse(e.target.value)}
+          className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+        >
+          <option value="">Course</option>
+          {courseOptions.map((c) => (
+            <option key={c} value={c}>
+              {c.toUpperCase()}
+            </option>
+          ))}
+        </select>
+        <input
+          type="file"
+          accept="application/pdf,image/*"
+          disabled={uploading || !uploadCourse}
+          onChange={(e) => {
+            const f = e.target.files && e.target.files[0];
+            if (f) void uploadFile(f, uploadCourse);
+            e.currentTarget.value = '';
+          }}
+          className="text-xs"
+        />
+        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+          The original bytes are kept, so Download returns the exact file under its own name.
+        </span>
+      </div>
       <div className="flex items-center justify-between gap-3">
         <div>
           <h3 className="font-semibold text-sm">Indexed Documents ({rows.length})</h3>
@@ -132,10 +220,15 @@ export default function KnowledgeBase({ role }: { role: string }) {
                 <td className="px-3 py-2">
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => void openDoc(r)}
-                      className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 font-semibold"
+                      onClick={() => void downloadDoc(r)}
+                      className={`px-2 py-1 rounded border font-semibold flex items-center gap-1 ${
+                        r.file_path
+                          ? 'border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-400'
+                      }`}
+                      title={r.file_path ? `Download ${r.file_name || r.title}` : 'No original file stored for this row'}
                     >
-                      Read
+                      <Download className="w-3 h-3" /> Download
                     </button>
                     {isAdmin &&
                       (confirmId === r.id ? (
