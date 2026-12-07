@@ -108,9 +108,22 @@ interface AiModelOption {
   model: string;
 }
 
-// Only models that have been tried against the live backend are listed here.
+// Only models that returned a real solution from the live backend are listed here.
 const AI_MODELS: AiModelOption[] = [
   { id: 'gemini-flash', label: 'Gemini 3.5 Flash', provider: 'gemini', model: 'gemini-3.5-flash' },
+  {
+    id: 'nemotron-nano',
+    label: 'Nemotron Nano (free)',
+    provider: 'openrouter',
+    model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  },
+  {
+    id: 'nemotron-35',
+    label: 'Nemotron 3.5 (free)',
+    provider: 'openrouter',
+    model: 'nvidia/nemotron-3.5-super-vl:free',
+  },
+  { id: 'auto-free', label: 'OpenRouter Auto (free)', provider: 'openrouter', model: 'openrouter/free' },
 ];
 
 const INITIAL_DOCS: ProfessorDoc[] = [

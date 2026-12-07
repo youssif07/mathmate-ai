@@ -55,13 +55,23 @@ const callOpenRouter = async (apiKey: string, model: string, prompt: string) => 
       'HTTP-Referer': 'https://youssif07.github.io/mathmate-ai/',
       'X-Title': 'MathMate AI',
     },
-    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }),
+    body: JSON.stringify({
+      model,
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 4000,
+    }),
   });
   const data = await res.json();
   if (!res.ok || data?.error) {
     throw new Error(data?.error?.message || `OpenRouter request failed (${res.status}).`);
   }
-  return data.choices?.[0]?.message?.content || '';
+  const content = data.choices?.[0]?.message?.content || '';
+  if (!content.trim()) {
+    throw new Error(
+      `${model} returned an empty answer (it may have spent its whole budget on reasoning). Pick another model and try again.`
+    );
+  }
+  return content;
 };
 
 Deno.serve(async (req) => {
