@@ -1,5 +1,5 @@
-import { useEffect, useState, useCallback } from 'react';
-import { RefreshCw, ShieldCheck, Users, KeyRound, Copy, Check } from 'lucide-react';
+import { Fragment, useEffect, useState, useCallback } from 'react';
+import { RefreshCw, ShieldCheck, Users, KeyRound, Copy, Check, Ban, Activity } from 'lucide-react';
 import { invokeSolve, supabase } from './lib/supabase';
 
 type Row = {
@@ -15,6 +15,25 @@ type Row = {
   remaining: number;
   joined: string;
   last_active: string | null;
+  banned: boolean;
+};
+
+type Act = {
+  id: string;
+  at: string;
+  question: string | null;
+  course_id: string | null;
+  lane_provider: string | null;
+  lane_model: string | null;
+  ip: string | null;
+};
+
+type IpBan = {
+  ip: string;
+  active: boolean;
+  note: string | null;
+  created_at: string;
+  lifted_at: string | null;
 };
 
 type Counts = {
@@ -53,6 +72,11 @@ export default function AdminUsers({ role }: { role: string }) {
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [fresh, setFresh] = useState<{ email: string; password: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [openUser, setOpenUser] = useState<string | null>(null);
+  const [acts, setActs] = useState<Record<string, Act[]>>({});
+  const [ipDraft, setIpDraft] = useState('');
+  const [ipNote, setIpNote] = useState('');
+  const [ips, setIps] = useState<IpBan[]>([]);
 
   const load = useCallback(async () => {
     if (!supabase) {
@@ -66,6 +90,8 @@ export default function AdminUsers({ role }: { role: string }) {
     const r = await supabase.rpc('admin_user_overview');
     if (r.error) setErr(r.error.message);
     else setRows((r.data || []) as Row[]);
+    const ip = await supabase.rpc('staff_ip_bans');
+    if (!ip.error) setIps((ip.data || []) as IpBan[]);
   }, [isAdmin]);
 
   useEffect(() => {
@@ -147,6 +173,42 @@ export default function AdminUsers({ role }: { role: string }) {
     } finally {
       setBusy(null);
     }
+  };
+
+  const toggleBan = (r: Row) => {
+    const banning = !r.banned;
+    const why = banning ? window.prompt(`Ban ${r.email}? They stay on the site but every solve is refused.\nReason (shown to them and kept in the audit log):`, '') : null;
+    if (banning && why === null) return;
+    if (!banning && !window.confirm(`Lift the ban on ${r.email}? They can solve again right away.`)) return;
+    void run(
+      r.user_id + ':ban',
+      () => supabase!.rpc('staff_ban_account', { p_user: r.user_id, p_ban: banning, p_reason: banning ? why || null : null }),
+      banning ? `${r.email} is banned. Every solve is refused until you unban them.` : `${r.email} is unbanned.`
+    );
+  };
+
+  const loadActivity = async (r: Row) => {
+    if (openUser === r.user_id) {
+      setOpenUser(null);
+      return;
+    }
+    setOpenUser(r.user_id);
+    if (acts[r.user_id]) return;
+    const res = await supabase!.rpc('staff_user_activity', { p_user: r.user_id, p_limit: 50 });
+    if (res.error) setErr(res.error.message);
+    else setActs((a) => ({ ...a, [r.user_id]: (res.data || []) as Act[] }));
+  };
+
+  const setIpBan = (ip: string, ban: boolean, note?: string | null) => {
+    if (!ip.trim()) {
+      setErr('Enter an IP address first.');
+      return;
+    }
+    void run(
+      'ip:' + ip,
+      () => supabase!.rpc('staff_set_ip_ban', { p_ip: ip.trim(), p_ban: ban, p_note: note ?? null }),
+      ban ? `${ip.trim()} is banned. Guests and signed-in users from it are refused.` : `${ip.trim()} is unbanned.`
+    );
   };
 
   const activeLabel = (iso: string | null): { text: string; tone: 'good' | 'warn' | 'bad' } => {
@@ -296,8 +358,16 @@ export default function AdminUsers({ role }: { role: string }) {
               </thead>
               <tbody>
                 {shown.map((r) => (
-                  <tr key={r.user_id} className="border-t border-slate-100 dark:border-slate-800">
-                    <td className="px-3 py-2 font-medium text-slate-800 dark:text-slate-200">{r.email}</td>
+                  <Fragment key={r.user_id}>
+                  <tr className="border-t border-slate-100 dark:border-slate-800">
+                    <td className="px-3 py-2 font-medium text-slate-800 dark:text-slate-200">
+                      {r.email}
+                      {r.banned && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
+                          banned
+                        </span>
+                      )}
+                    </td>
                     <td className="px-3 py-2 capitalize">{r.role}</td>
                     <td className="px-3 py-2 capitalize">{r.tier}</td>
                     <td className="px-3 py-2">{r.solves_today}</td>
@@ -359,6 +429,24 @@ export default function AdminUsers({ role }: { role: string }) {
                         >
                           Reset password
                         </button>
+                        <button
+                          onClick={() => void loadActivity(r)}
+                          className="flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 font-semibold"
+                        >
+                          <Activity className="w-3 h-3" /> {openUser === r.user_id ? 'Hide' : 'Activity'}
+                        </button>
+                        <button
+                          onClick={() => toggleBan(r)}
+                          disabled={busy === r.user_id + ':ban' || r.role === 'owner'}
+                          title={r.role === 'owner' ? 'An owner account cannot be banned.' : 'Bans refuse every solve but keep the account.'}
+                          className={`flex items-center gap-1 px-2 py-1 rounded font-semibold disabled:opacity-40 ${
+                            r.banned
+                              ? 'bg-emerald-600 text-white'
+                              : 'border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          <Ban className="w-3 h-3" /> {r.banned ? 'Unban' : 'Ban'}
+                        </button>
                         <select
                           value={r.role === 'owner' ? 'owner' : r.role === 'admin' ? 'admin' : r.role === 'professor' ? 'professor' : r.tier === 'university' ? 'university' : 'student'}
                           onChange={(e) => setTier(r, e.target.value)}
@@ -374,16 +462,150 @@ export default function AdminUsers({ role }: { role: string }) {
                       </div>
                     </td>
                   </tr>
+                  {openUser === r.user_id && (
+                    <tr className="bg-slate-50 dark:bg-slate-900/60">
+                      <td colSpan={10} className="px-3 py-3">
+                        {!acts[r.user_id] ? (
+                          <span className="text-slate-500">Loading activity…</span>
+                        ) : !acts[r.user_id].length ? (
+                          <span className="text-slate-500">No solves recorded for this account.</span>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <div className="font-semibold text-slate-700 dark:text-slate-200">
+                              Last {acts[r.user_id].length} solves
+                            </div>
+                            <table className="w-full text-[11px]">
+                              <thead className="text-slate-500">
+                                <tr>
+                                  <th className="text-left py-1 pr-3 font-semibold">When</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">Question</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">Course</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">Lane</th>
+                                  <th className="text-left py-1 pr-3 font-semibold">IP</th>
+                                  <th className="text-left py-1 font-semibold" />
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {acts[r.user_id].map((a) => (
+                                  <tr key={a.id} className="border-t border-slate-200 dark:border-slate-800">
+                                    <td className="py-1 pr-3 whitespace-nowrap">{new Date(a.at).toLocaleString()}</td>
+                                    <td className="py-1 pr-3 max-w-[320px] truncate" title={a.question || ''}>
+                                      {a.question || '—'}
+                                    </td>
+                                    <td className="py-1 pr-3">{a.course_id || '—'}</td>
+                                    <td className="py-1 pr-3">
+                                      {a.lane_provider ? `${a.lane_provider}${a.lane_model ? ' / ' + a.lane_model : ''}` : '—'}
+                                    </td>
+                                    <td className="py-1 pr-3 font-mono">{a.ip || '—'}</td>
+                                    <td className="py-1">
+                                      {a.ip && (
+                                        <button
+                                          onClick={() => {
+                                            setIpDraft(a.ip!);
+                                            setIpNote(`Banned from ${r.email}'s activity on ${new Date(a.at).toLocaleDateString()}`);
+                                          }}
+                                          className="px-2 py-0.5 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-semibold"
+                                        >
+                                          Ban this IP
+                                        </button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
                 {!shown.length && (
                   <tr>
-                    <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
+                    <td colSpan={10} className="px-3 py-6 text-center text-slate-500">
                       No users match this filter.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
+          </div>
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <Ban className="w-4 h-4 text-rose-600" /> IP bans
+            </div>
+            <p className="text-[11px] text-slate-500">
+              An IP ban refuses solves for everyone on that address, signed in or not, so it covers guests too. Lift it
+              here when it has done its job.
+            </p>
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] text-slate-500">IP address</label>
+                <input
+                  value={ipDraft}
+                  onChange={(e) => setIpDraft(e.target.value)}
+                  placeholder="203.0.113.7"
+                  className="w-40 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+              <div className="flex flex-col gap-1 flex-1 min-w-[200px]">
+                <label className="text-[11px] text-slate-500">Note (optional, kept in the audit log)</label>
+                <input
+                  value={ipNote}
+                  onChange={(e) => setIpNote(e.target.value)}
+                  placeholder="why this IP is banned"
+                  className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+              </div>
+              <button
+                onClick={() => setIpBan(ipDraft, true, ipNote || null)}
+                disabled={busy === 'ip:' + ipDraft.trim()}
+                className="px-3 py-1.5 rounded bg-rose-600 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                Ban IP
+              </button>
+            </div>
+            {ips.length ? (
+              <table className="w-full text-[11px]">
+                <thead className="text-slate-500">
+                  <tr>
+                    <th className="text-left py-1 pr-3 font-semibold">IP</th>
+                    <th className="text-left py-1 pr-3 font-semibold">State</th>
+                    <th className="text-left py-1 pr-3 font-semibold">Note</th>
+                    <th className="text-left py-1 pr-3 font-semibold">Banned</th>
+                    <th className="text-left py-1 font-semibold">Controls</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ips.map((b) => (
+                    <tr key={b.ip} className="border-t border-slate-200 dark:border-slate-800">
+                      <td className="py-1 pr-3 font-mono">{b.ip}</td>
+                      <td className={`py-1 pr-3 font-semibold ${b.active ? 'text-rose-600' : 'text-slate-500'}`}>
+                        {b.active ? 'Banned' : 'Lifted'}
+                      </td>
+                      <td className="py-1 pr-3">{b.note || '—'}</td>
+                      <td className="py-1 pr-3 whitespace-nowrap">{new Date(b.created_at).toLocaleDateString()}</td>
+                      <td className="py-1">
+                        <button
+                          onClick={() => setIpBan(b.ip, !b.active)}
+                          disabled={busy === 'ip:' + b.ip}
+                          className={`px-2 py-0.5 rounded font-semibold disabled:opacity-50 ${
+                            b.active
+                              ? 'bg-emerald-600 text-white'
+                              : 'border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {b.active ? 'Lift ban' : 'Ban again'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="text-[11px] text-slate-500">No IP bans yet.</p>
+            )}
           </div>
           <p className="text-[11px] text-slate-500">
             A per-user limit overrides the tier default and survives the daily reset; the usage counter still resets
