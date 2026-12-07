@@ -289,7 +289,15 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   // Users page and nothing else, so this is a named role list, not a rank threshold.
   const canProfessorKB = String(role || '').toLowerCase() === 'professor' || isOwner;
   const [lang, setLang] = useState<'en' | 'ar'>('en');
-  const [darkMode, setDarkMode] = useState<boolean>(false);
+  // Dark unless this browser has explicitly chosen light. The same key is read in index.html so the
+  // first paint is already dark, including the login screen.
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mathmate_theme') !== 'light';
+    } catch (_e) {
+      return true;
+    }
+  });
   const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'admins' | 'promos' | 'models'>('solver');
 
   const [courses, setCourses] = useState<Course[]>(() => {
@@ -356,6 +364,11 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
       document.documentElement.classList.add('dark');
     } else {
       document.documentElement.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem('mathmate_theme', darkMode ? 'dark' : 'light');
+    } catch (_e) {
+      // a blocked storage write must not break the switch
     }
   }, [darkMode]);
 
