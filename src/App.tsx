@@ -503,6 +503,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [followUpInput, setFollowUpInput] = useState<string>('');
   // The sidebar is a full-screen drawer on phones: a 390px screen cannot afford a 288px column.
   const [navOpen, setNavOpen] = useState(false);
+  // Tier names come from the server in English; the strip shows them in the page language.
+  const tierWord = (label: string) =>
+    lang === 'ar' ? (label === 'Owner' ? 'المالك' : label === 'Professor' ? 'أستاذ' : label === 'Admin' ? 'مشرف' : label) : label;
   const [followUpThread, setFollowUpThread] = useState<{ role: 'student' | 'tutor'; text: string }[]>([]);
   const [isFollowingUp, setIsFollowingUp] = useState<boolean>(false);
 
@@ -1398,13 +1401,19 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       )}
                       <span className="text-slate-500">
                         {mine
-                          ? `${mine.label}${unlimited ? '' : ` · ${mine.daily_limit} a day`}`
+                          ? `${lang === 'ar' ? tierWord(mine.label) : mine.label}${
+                              unlimited ? '' : lang === 'ar' ? ` · ${mine.daily_limit} يوميًا` : ` · ${mine.daily_limit} a day`
+                            }`
                           : allowance.role === 'professor'
-                            ? 'Professor'
+                            ? lang === 'ar' ? 'أستاذ' : 'Professor'
                             : allowance.role === 'admin'
-                              ? 'Admin'
+                              ? lang === 'ar' ? 'مشرف' : 'Admin'
                               : allowance.tier}
-                        {next ? ` · next tier: ${next.label}, ${next.daily_limit} a day` : ''}
+                        {next
+                          ? lang === 'ar'
+                            ? ` · الفئة التالية: ${tierWord(next.label)}، ${next.daily_limit} يوميًا`
+                            : ` · next tier: ${next.label}, ${next.daily_limit} a day`
+                          : ''}
                       </span>
                     </div>
                   </div>
