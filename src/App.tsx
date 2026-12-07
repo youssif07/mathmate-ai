@@ -1077,9 +1077,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
       {/* Sidebar Navigation */}
       <aside
-        className={`no-print ${
+        className={`no-print flex flex-col justify-between ${
           navOpen
-            ? 'fixed inset-0 z-50 w-full overflow-y-auto bg-white dark:bg-slate-900 p-5 flex flex-col justify-between'
+            ? 'fixed inset-0 z-50 w-full overflow-y-auto bg-white dark:bg-slate-900 p-5'
             : 'hidden'
         } md:static md:z-auto md:flex md:w-64 lg:w-72 md:shrink-0 md:max-w-none md:border-e md:p-5 border-slate-200 dark:border-slate-800`}
       >
