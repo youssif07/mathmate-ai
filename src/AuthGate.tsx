@@ -52,7 +52,6 @@ export default function AuthGate({ children }: AuthGateProps) {
     let cancelled = false;
     if (!supabase || !session?.user?.id) {
       setRole('student');
-      setRoleReady(true);
       return;
     }
     supabase
@@ -63,6 +62,13 @@ export default function AuthGate({ children }: AuthGateProps) {
       .then(({ data }) => {
         if (!cancelled) {
           setRole((data as any)?.role || 'student');
+          setRoleReady(true);
+        }
+      })
+      .catch(() => {
+        // If the role cannot be read, do not leave the guard asleep: fall back to the lowest role.
+        if (!cancelled) {
+          setRole('student');
           setRoleReady(true);
         }
       });
