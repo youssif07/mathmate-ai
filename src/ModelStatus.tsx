@@ -131,9 +131,18 @@ export default function ModelStatus() {
   // Global capacity, built the way the owner asked for it: an estimate, and labelled as one.
   // A lane with a hard cap gives today's leftover; monthly lanes give their remaining credit; the
   // daily caps are multiplied for the month and the year. Uncapped lanes are named, not counted.
+  // Only a lane that is keyed and answering right now counts toward capacity: a cap on a lane we
+  // cannot call is not capacity. Lanes that are out of quota today, unkeyed lanes and uncapped lanes
+  // are each named on their own so the number never implies a solve we cannot serve.
+  const probeStatus = new Map<string, string>();
+  rows.forEach((r) => probeStatus.set(r.provider + '|' + r.model, r.status));
+  const statusOf = (l: LaneUsage) => probeStatus.get(l.provider + '|' + l.model) || 'unknown';
   const capped = lanes.filter((l) => l.enabled && typeof l.daily_limit === 'number' && (l.daily_limit as number) > 0);
-  const monthlyLanes = capped.filter((l) => l.reset_period === 'month');
-  const dailyLanes = capped.filter((l) => l.reset_period !== 'month');
+  const countable = capped.filter((l) => statusOf(l) === 'ok');
+  const outTodayLanes = capped.filter((l) => statusOf(l) === 'fail').map((l) => l.label);
+  const unkeyedLanes = capped.filter((l) => statusOf(l) === 'unconfigured').map((l) => l.label);
+  const monthlyLanes = countable.filter((l) => l.reset_period === 'month');
+  const dailyLanes = countable.filter((l) => l.reset_period !== 'month');
   const dailyCapSum = dailyLanes.reduce((sum, l) => sum + (l.daily_limit as number), 0);
   const monthlyLeft = monthlyLanes.reduce((sum, l) => sum + Math.max((l.daily_limit as number) - l.solves, 0), 0);
   const todayLeft = dailyLanes.reduce((sum, l) => sum + Math.max((l.daily_limit as number) - l.solves, 0), 0) + monthlyLeft;
@@ -194,9 +203,11 @@ export default function ModelStatus() {
           </div>
         </div>
         <p className="text-[11px] text-slate-500 mt-1.5">
-          Estimated from each lane's cap minus what it has used today; the month and year multiply the daily caps and
-          add whatever monthly credit is left.
-          {uncappedLanes.length > 0 ? ` Not counted, no hard cap: ${uncappedLanes.join(', ')}.` : ''}
+          Estimated from the lanes that are keyed and answering right now: each one's cap minus what it has used
+          today. The month and year multiply those daily caps and add whatever monthly credit is left.
+          {outTodayLanes.length > 0 ? ` Out for today, not counted: ${outTodayLanes.join(', ')}.` : ''}
+          {unkeyedLanes.length > 0 ? ` No key, not counted: ${unkeyedLanes.join(', ')}.` : ''}
+          {uncappedLanes.length > 0 ? ` No hard cap, not counted: ${uncappedLanes.join(', ')}.` : ''}
         </p>
       </div>
 
