@@ -156,11 +156,6 @@ export default function ModelStatus() {
               `Google + OpenRouter, resets ${upstream.resets.gemini}`
             )}
             {stat(
-              'Image solves',
-              n(upstream.remaining.today_image_solves),
-              'Gemini only, shares the same Google requests'
-            )}
-            {stat(
               'PDF / course solves',
               n(upstream.remaining.today_course_solves),
               `same Google requests; on the router one costs ${n(upstream.costs.course_tokens)} tokens`
@@ -180,9 +175,10 @@ export default function ModelStatus() {
           </div>
 
           <p className="text-[11px] text-slate-500">
-            Total left today from Google and OpenRouter: {n(upstream.remaining.today_text_solves)} solves. Text,
-            images and course solves all draw from that same pool, so the three numbers above are the same pool read
-            three ways. The router budget is separate and runs on tokens for the whole month.
+            Total left today from Google and OpenRouter: {n(upstream.remaining.today_text_solves)} solves. A text
+            question and a course or PDF problem draw on that same pool, so those numbers are the same pool read two
+            ways. Groq, Cohere, Cloudflare and the Horde are metered per model instead, and each row below carries its
+            own allowance. The router budget is separate and runs on tokens for the whole month.
           </p>
 
           {upstream.upstream_exhausted && (
