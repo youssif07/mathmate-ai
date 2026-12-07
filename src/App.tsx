@@ -146,7 +146,10 @@ const GEMINI_VISION_MODEL = AI_MODELS.find((m) => m.provider === 'gemini') || AI
 
 // Turn whatever the backend or provider said into one plain sentence for the visitor.
 const describeModelError = (raw: string, modelLabel: string): string => {
-  const text = String(raw || '').toLowerCase();
+  const original = String(raw || '');
+  const text = original.toLowerCase();
+  // Our own access messages are already written for the student: show them as they are.
+  if (/you have used your .* solves for today|sign in to solve problems/.test(text)) return original;
   if (/quota|rate limit|429|exceeded/.test(text)) {
     return `${modelLabel} has hit its usage limit for now. Pick another model from the list and try again, or come back later.`;
   }
