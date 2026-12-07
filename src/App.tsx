@@ -132,7 +132,8 @@ const AI_MODELS: AiModelOption[] = [
     model: 'nvidia/nemotron-3.5-super-vl:free',
   },
   { id: 'auto-free', label: 'OpenRouter Auto (free)', provider: 'openrouter', model: 'openrouter/free' },
-  { id: 'gemini-flash', label: 'Gemini 3.5 Flash (small daily quota)', provider: 'gemini', model: 'gemini-3.5-flash' },
+  // The server rotates through several Gemini free models; this pick starts the pool at the one with quota left.
+  { id: 'gemini-flash', label: 'Gemini (free pool, rotating)', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
 ];
 
 const DEFAULT_MODEL_ID = 'nemotron-nano';

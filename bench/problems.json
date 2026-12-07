@@ -1,0 +1,42 @@
+{
+ "P1": {
+  "topic": "first-order linear (integrating factor)",
+  "question": "Solve the first-order linear ODE y' + 2y = 4x with y(0) = 1, using an integrating factor.",
+  "answer": "2*x - 1 + 2*exp(-2*x)"
+ },
+ "P2": {
+  "topic": "Bernoulli",
+  "question": "Solve the Bernoulli equation y' + y/x = y^2 with y(1) = 1.",
+  "answer": "-1/(x*(log(x) - 1))"
+ },
+ "P3": {
+  "topic": "2nd order non-homogeneous (undetermined coefficients)",
+  "question": "Find the general solution of y'' - 3y' + 2y = 4e^(3x) using undetermined coefficients.",
+  "answer": "(C1 + C2*exp(x) + 2*exp(2*x))*exp(x)"
+ },
+ "P4": {
+  "topic": "variation of parameters",
+  "question": "Find the general solution of y'' + y = sec(x) using variation of parameters.",
+  "answer": "(C1 + x)*sin(x) + (C2 + log(cos(x)))*cos(x)"
+ },
+ "P5": {
+  "topic": "higher-order homogeneous (repeated roots)",
+  "question": "Solve y''' - 3y'' + 3y' - y = 0.",
+  "answer": "(C1 + x*(C2 + C3*x))*exp(x)"
+ },
+ "P6": {
+  "topic": "Cauchy-Euler",
+  "question": "Solve the Cauchy-Euler equation x^2 y'' - 2x y' + 2y = 0 for x > 0.",
+  "answer": "x*(C1 + C2*x)"
+ },
+ "P7": {
+  "topic": "4th order non-homogeneous",
+  "question": "Find the general solution of the fourth-order equation y'''' - 5y'' + 4y = e^(2x).",
+  "answer": "(C2 + C3*exp(x) + (12*C4 + (12*C1 + x)*exp(x))*exp(3*x)/12)*exp(-2*x)"
+ },
+ "P8": {
+  "topic": "Laplace transform IVP",
+  "question": "Solve y'' + 2y' + 5y = 0 with y(0) = 1 and y'(0) = 0 using the Laplace transform.",
+  "answer": "(sin(2*x)/2 + cos(2*x))*exp(-x)"
+ }
+}
