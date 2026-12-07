@@ -18,6 +18,7 @@ type Row = {
   banned: boolean;
   email_unverified: boolean;
   allow_unverified: boolean;
+  sheets_access: boolean;
 };
 
 type Act = {
@@ -560,6 +561,31 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                           >
                             {t('let in by staff', 'مسموح من الفريق')}
                           </span>
+                        )}
+                        {isOwner && (
+                          <button
+                            onClick={() =>
+                              void run(
+                                'sheets:' + r.user_id,
+                                () => supabase!.rpc('owner_set_sheets_access', { p_user: r.user_id, p_allow: !r.sheets_access }),
+                                r.sheets_access
+                                  ? `${r.email} can no longer read the course sheets.`
+                                  : `${r.email} can read the course sheets again, whatever their university.`,
+                              )
+                            }
+                            disabled={busy === 'sheets:' + r.user_id}
+                            title={t(
+                              'Course sheets: the per-account override, on top of the university rule. It does not change their university or their solves.',
+                              'شيتات المقررات: استثناء لهذا الحساب فوق قاعدة الجامعة. لا يغيّر جامعته ولا عدد حلوله.',
+                            )}
+                            className={`px-2 py-1 rounded border font-semibold disabled:opacity-50 ${
+                              r.sheets_access
+                                ? 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                : 'border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {r.sheets_access ? t('Sheets: on', 'الشيتات: مفعّلة') : t('Sheets: off', 'الشيتات: موقوفة')}
+                          </button>
                         )}
                         <button
                           onClick={() => void resetPassword(r)}
