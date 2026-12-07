@@ -1666,14 +1666,14 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
                     >
                       {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copied ? 'Copied' : 'Copy Solution'}</span>
+                      <span>{copied ? (lang === 'ar' ? 'تم النسخ' : 'Copied') : (lang === 'ar' ? 'نسخ الحل' : 'Copy Solution')}</span>
                     </button>
                     <button
                       onClick={() => window.print()}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Download PDF</span>
+                      <span>{lang === 'ar' ? 'تحميل PDF' : 'Download PDF'}</span>
                     </button>
                   </div>
                 </div>
@@ -1768,7 +1768,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3 no-print">
                   <h4 className="text-xs font-bold uppercase text-slate-500 flex items-center gap-1.5">
                     <MessageSquare className="w-3.5 h-3.5" />
-                    <span>Ask a Follow-Up Question</span>
+                    <span>{lang === 'ar' ? 'اسأل سؤال متابعة' : 'Ask a Follow-Up Question'}</span>
                   </h4>
 
                   {followUpThread.map((msg, i) => (
@@ -1781,7 +1781,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       }`}
                     >
                       <span className="text-[11px] font-bold uppercase block mb-1 text-slate-500">
-                        {msg.role === 'student' ? 'You' : 'MathMate Tutor'}
+                        {msg.role === 'student' ? (lang === 'ar' ? 'أنت' : 'You') : (lang === 'ar' ? 'المدرّس' : 'MathMate Tutor')}
                       </span>
                       <MathText text={msg.text} />
                     </div>
@@ -1793,7 +1793,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       value={followUpInput}
                       onChange={(e) => setFollowUpInput(e.target.value)}
                       onKeyDown={(e) => e.key === 'Enter' && handleFollowUp()}
-                      placeholder="Ask why a specific substitution or formula was chosen..."
+                      placeholder={lang === 'ar' ? 'اسأل عن سبب اختيار تعويض أو صيغة معيّنة...' : 'Ask why a specific substitution or formula was chosen...'}
                       className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm"
                     />
                     <button
@@ -1802,7 +1802,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 flex items-center gap-1.5"
                     >
                       <Send className="w-4 h-4" />
-                      <span>{isFollowingUp ? '...' : 'Ask'}</span>
+                      <span>{isFollowingUp ? '...' : (lang === 'ar' ? 'اسأل' : 'Ask')}</span>
                     </button>
                   </div>
                 </div>
