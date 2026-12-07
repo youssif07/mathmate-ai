@@ -27,6 +27,7 @@ import {
   Users,
   Activity,
   Ticket,
+  Building2,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { CREDIT } from './credit';
@@ -37,6 +38,7 @@ import PromoCodes from './PromoCodes';
 import KnowledgeBase from './KnowledgeBase';
 import CourseFiles from './CourseFiles';
 import AskProfessor from './AskProfessor';
+import Universities from './Universities';
 import ModelStatus from './ModelStatus';
 
 // Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
@@ -47,6 +49,7 @@ interface Course {
   name: string;
   code: string;
   professorStyle: string;
+  universityId?: string | null;
 }
 
 // Open Math is not a course: it solves any maths problem with no course context or professor style.
@@ -282,8 +285,8 @@ function MathText({ text }: { text: string }) {
 
 // The current page lives in the URL (#/users, #/models...), so a refresh, a bookmark and the
 // browser's back button all land on the same page instead of resetting to the solver.
-type Tab = 'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'admins' | 'promos' | 'models';
-const TABS: Tab[] = ['dashboard', 'solver', 'courses', 'admin', 'users', 'admins', 'promos', 'models'];
+type Tab = 'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
+const TABS: Tab[] = ['dashboard', 'solver', 'courses', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
@@ -293,6 +296,34 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   // Unread count for the Ask a professor section, so the nav shows a badge without opening the page.
   const [askUnread, setAskUnread] = useState(0);
   // The name the person signed up with, shown as a greeting. Existing accounts have none yet.
+  // Which university this person belongs to, resolved from their email domain on the server.
+  const [myUni, setMyUni] = useState<{ id: string; name: string; name_ar: string | null } | null>(null);
+  const [uniList, setUniList] = useState<{ id: string; name: string }[]>([]);
+  const [uniPick, setUniPick] = useState<string>('');
+  useEffect(() => {
+    if (!userEmail || !isSupabaseConfigured || !supabase) {
+      setMyUni(null);
+      setUniList([]);
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      const r = await supabase!.rpc('my_university');
+      if (alive && !r.error) {
+        const row = (r.data || [])[0];
+        setMyUni(row ? { id: row.id, name: row.name, name_ar: row.name_ar } : null);
+      }
+      const staff = ['professor', 'owner', 'admin'].includes(String(role || '').toLowerCase());
+      if (staff) {
+        const l = await supabase!.rpc('universities_list');
+        if (alive && !l.error) setUniList(((l.data || []) as { id: string; name: string }[]).map((u) => ({ id: u.id, name: u.name })));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [userEmail, role]);
+
   const [myName, setMyName] = useState('');
   const [nameDraft, setNameDraft] = useState('');
   const [editingName, setEditingName] = useState(false);
@@ -500,7 +531,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     (async () => {
       const { data, error } = await supabase
         .from('courses')
-        .select('id, code, name, professor_style')
+        .select('id, code, name, professor_style, university_id')
         .order('code', { ascending: true });
       if (cancelled || error || !data || data.length === 0) return;
       const remote: Course[] = data.map((row: any) => ({
@@ -508,6 +539,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
         code: row.code,
         name: row.name,
         professorStyle: row.professor_style,
+        universityId: row.university_id ?? null,
       }));
       setCourses(remote);
       setSelectedCourseId((prev) =>
@@ -979,6 +1011,13 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
     setNewCourseCode('');
   };
 
+  // Courses are scoped to the viewer's university. Staff can switch which university they look at.
+  const staffViewer = canProfessorKB || isAdmin;
+  const uniScopeId = staffViewer ? uniPick || myUni?.id || uniList[0]?.id || '' : myUni?.id || '';
+  const uniScopedCourses = uniScopeId ? courses.filter((c) => c.universityId === uniScopeId) : [];
+  const coursesForView = staffViewer ? uniScopedCourses : uniScopedCourses.length ? uniScopedCourses : courses;
+  const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
+
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Sidebar Navigation */}
@@ -1005,6 +1044,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'users', icon: Users, labelEn: 'Users', labelAr: 'المستخدمون' },
               { id: 'admins', icon: ShieldCheck, labelEn: 'Admins', labelAr: 'المشرفون' },
               { id: 'promos', icon: Ticket, labelEn: 'Promo Codes', labelAr: 'أكواد الخصم' },
+              { id: 'universities', icon: Building2, labelEn: 'Universities', labelAr: 'الجامعات' },
               { id: 'models', icon: Activity, labelEn: 'Model Status', labelAr: 'حالة الموديلات' },
             ]
               .filter((item) =>
@@ -1012,7 +1052,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   ? isOwner
                   : item.id === 'users'
                     ? isAdmin
-                    : (item.id !== 'admin') || canProfessorKB
+                    : item.id === 'universities'
+                      ? canProfessorKB
+                      : (item.id !== 'admin') || canProfessorKB
               )
               .map((item) => {
               const Icon = item.icon;
@@ -1772,11 +1814,45 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {/* COURSES SECTION */}
         {activeTab === 'courses' && (
           <div className="space-y-4">
-            <h2 className="text-xl font-bold">
-              {lang === 'ar' ? 'المقررات الجامعية المتاحة' : 'University Mathematics Courses'}
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold">
+                  {lang === 'ar' ? 'المقررات الجامعية' : 'University Mathematics Courses'}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {uniScopeName
+                    ? lang === 'ar'
+                      ? `جامعة: ${uniScopeName}`
+                      : uniScopeName
+                    : lang === 'ar'
+                      ? 'لم يتم التعرف على جامعتك من بريدك بعد'
+                      : 'Your university is not matched from your email yet'}
+                  {!uniScopedCourses.length && courses.length > 0 && (
+                    <span className="ms-1">
+                      {lang === 'ar'
+                        ? '· لا توجد مقررات لهذه الجامعة بعد، فالمعروض المقررات المحمّلة حالياً'
+                        : '· this university has no courses yet, so the courses already loaded are shown'}
+                    </span>
+                  )}
+                </p>
+              </div>
+              {staffViewer && uniList.length > 0 && (
+                <label className="flex items-center gap-2 text-xs">
+                  <span className="text-slate-500">{lang === 'ar' ? 'اعرض مقررات' : 'Show courses for'}</span>
+                  <select
+                    value={uniScopeId}
+                    onChange={(e) => setUniPick(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    {uniList.map((u) => (
+                      <option key={u.id} value={u.id}>{u.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {courses.map((course) => {
+              {coursesForView.map((course) => {
                 const count = sheetCounts[course.id] ?? 0;
                 return (
                   <div
@@ -1824,6 +1900,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {activeTab === 'users' && isAdmin && <AdminUsers role={role} />}
         {activeTab === 'admins' && isOwner && <AdminAdmins />}
         {activeTab === 'promos' && isOwner && <PromoCodes />}
+
+        {activeTab === 'universities' && canProfessorKB && <Universities lang={lang} />}
 
         {activeTab === 'models' && isOwner && <ModelStatus />}
 
