@@ -192,6 +192,19 @@ const normalizeMath = (input: string): string => {
 
 const looksLikeMath = (s: string): boolean => /\\[a-zA-Z]{2,}|\^|_\{|\\frac|\\sqrt|\\int|\\sum/.test(s);
 
+// A token inside a bare-LaTeX line is math only if it actually looks like math. Sending the
+// whole line through KaTeX loses every space between words, which is how step cards came out
+// reading "Identifythetwofactors".
+const isMathToken = (tok: string): boolean =>
+  /[\\^_=]/.test(tok) ||
+  /^[A-Za-z][\w']*\([^)]*\)[.,;:]?$/.test(tok) ||
+  /^[-+]?\d+(\.\d+)?\/\d+$/.test(tok);
+
+const renderBareMathLine = (line: string) =>
+  line.split(/(\s+)/).map((tok, i) =>
+    tok.trim() && isMathToken(tok) ? <span key={i}>{renderTex(tok, false)}</span> : <span key={i}>{tok}</span>,
+  );
+
 const renderTex = (tex: string, displayMode: boolean) => {
   try {
     const html = katex.renderToString(tex, { displayMode, throwOnError: false });
@@ -226,15 +239,15 @@ function MathText({ text }: { text: string }) {
             return <code key={idx}>{tex}</code>;
           }
         }
-        // A segment carrying LaTeX commands but no delimiters: render it as math instead of
-        // letting the raw commands through. Line by line, so prose around it stays prose.
+        // A segment carrying LaTeX commands but no delimiters: render its math tokens as math
+        // and leave the prose between them as text, so the words keep their spaces.
         if (looksLikeMath(part)) {
           const lines = part.split('\n');
           return (
             <span key={idx}>
               {lines.map((line, i) => (
                 <span key={i}>
-                  {looksLikeMath(line) ? renderTex(line.trim(), false) : line}
+                  {renderBareMathLine(line)}
                   {i < lines.length - 1 ? '\n' : ''}
                 </span>
               ))}
