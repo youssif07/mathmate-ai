@@ -6,6 +6,54 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// Supabase exposes the server key under different names depending on project age: the legacy
+// SUPABASE_SERVICE_ROLE_KEY (a JWT) or the newer SUPABASE_SECRET_KEYS / SUPABASE_SECRET_KEY
+// (sb_secret_...). Collect every candidate so the write path works whichever one this project has.
+const collectKeys = (raw: string | undefined): string[] => {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return [trimmed];
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    const names = Object.keys(parsed);
+    const ordered = names.includes('default') ? ['default', ...names.filter((n) => n !== 'default')] : names;
+    return ordered.map((n) => parsed[n]).filter((v): v is string => typeof v === 'string' && v.length > 0);
+  } catch {
+    return [];
+  }
+};
+
+const SERVER_KEY_VARS = [
+  'SUPABASE_SECRET_KEYS',
+  'SUPABASE_SECRET_KEY',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_SERVICE_ROLE_KEYS',
+];
+
+const candidateServerKeys = () =>
+  SERVER_KEY_VARS.flatMap((name) => collectKeys(Deno.env.get(name)).map((key) => ({ name, key })));
+
+// Insert a row as the server. Tries each available key name in turn and only falls through on a
+// permission error, so a project that exposes the key under a different name still writes.
+const insertDocument = async (url: string, row: Record<string, unknown>) => {
+  const candidates = candidateServerKeys();
+  if (!candidates.length) {
+    throw new Error(
+      'No server key is available to this function. Checked ' + SERVER_KEY_VARS.join(', ') + '.',
+    );
+  }
+  const attempts: string[] = [];
+  for (const candidate of candidates) {
+    const client = createClient(url, candidate.key, { auth: { persistSession: false } });
+    const { error } = await client.from('professor_documents').insert(row);
+    if (!error) return { used: candidate.name };
+    attempts.push(candidate.name + ': ' + error.message + (error.code ? ' [' + error.code + ']' : ''));
+    const denied = error.code === '42501' || /permission denied|row-level security/i.test(error.message);
+    if (!denied) throw new Error(attempts.join(' | '));
+  }
+  throw new Error('Insert failed with every available server key -> ' + attempts.join(' | '));
+};
+
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
@@ -98,10 +146,7 @@ Deno.serve(async (req) => {
   try {
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
     const adminPasscode = Deno.env.get('ADMIN_PASSCODE') || 'prof2026';
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-
-    const supabase = createClient(supabaseUrl, serviceRoleKey);
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') || 'https://fdgdpntrusmownweofpo.supabase.co';
     const body = await req.json();
 
     // Provider routing: Gemini by default, OpenRouter when the visitor picks one of its models.
@@ -129,17 +174,20 @@ Deno.serve(async (req) => {
         });
       }
 
-      const { document } = body;
-      const { error } = await supabase.from('professor_documents').insert({
-        course_id: document.courseId,
-        title: document.title,
-        content: document.content,
-      });
-
-      if (error) throw error;
-      return new Response(JSON.stringify({ success: true }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      const document = body.document;
+      if (!document || !document.courseId || !document.title || !document.content) {
+        return jsonResponse({ error: 'document.courseId, document.title and document.content are required.' }, 400);
+      }
+      try {
+        const { used } = await insertDocument(supabaseUrl, {
+          course_id: document.courseId,
+          title: document.title,
+          content: document.content,
+        });
+        return jsonResponse({ success: true, keyVar: used });
+      } catch (err) {
+        return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 500);
+      }
     }
 
     // 2. Follow-up Q&A
