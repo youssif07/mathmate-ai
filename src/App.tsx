@@ -1081,7 +1081,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           navOpen
             ? 'fixed inset-0 z-50 w-full overflow-y-auto bg-white dark:bg-slate-900 p-5'
             : 'hidden'
-        } md:static md:z-auto md:flex md:w-64 lg:w-72 md:shrink-0 md:max-w-none md:border-e md:p-5 border-slate-200 dark:border-slate-800`}
+        } md:static md:z-auto md:flex md:w-64 lg:w-72 md:shrink-0 md:max-w-none md:border-e md:p-5 md:sticky md:top-0 md:h-screen md:overflow-y-auto border-slate-200 dark:border-slate-800`}
       >
         <div>
           <div className="flex items-center gap-3 mb-8">
