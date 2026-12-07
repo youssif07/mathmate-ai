@@ -347,7 +347,18 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     let alive = true;
     void (async () => {
       const r = await supabase!.rpc('my_name');
-      if (alive && !r.error) setMyName(String(r.data || ''));
+      if (!alive || r.error) return;
+      let loaded = String(r.data || '');
+      if (!loaded) {
+        // They typed a name at signup but had to confirm the email first, so the profile row never got it.
+        const meta = (await supabase!.auth.getUser()).data?.user?.user_metadata as any;
+        const typed = String(meta?.full_name || '').trim();
+        if (typed) {
+          const wrote = await supabase!.rpc('set_my_name', { p_name: typed });
+          if (!wrote.error) loaded = typed;
+        }
+      }
+      if (alive) setMyName(loaded);
     })();
     return () => {
       alive = false;
