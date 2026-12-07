@@ -64,6 +64,7 @@ const sentence = (a: AuditRow) => {
   }
   if (a.action === 'appoint_admin') return `${who} made ${whom} an admin (was ${from})`;
   if (a.action === 'remove_admin') return `${who} removed admin from ${whom} (now ${to})`;
+  if (a.action === 'reset_usage') return `${who} reset the daily usage counter of ${whom} (was ${from})`;
   if (a.action === 'set_tier') return `${who} changed the tier of ${whom} from ${from} to ${to}`;
   if (a.action === 'delete_document') return `${who} deleted the course document ${whom}`;
   return `${who} did ${a.action} to ${whom} (${from} -> ${to})`;
