@@ -291,10 +291,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
     return saved ? JSON.parse(saved) : INITIAL_DOCS;
   });
 
-  const [history, setHistory] = useState<SolvedHistoryItem[]>(() => {
-    const saved = localStorage.getItem('mathmate_history');
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [history, setHistory] = useState<SolvedHistoryItem[]>([]);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(OPEN_MATH_ID);
   const [questionInput, setQuestionInput] = useState<string>('');
@@ -359,9 +356,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
     localStorage.setItem('mathmate_docs', JSON.stringify(docs));
   }, [docs]);
 
-  useEffect(() => {
-    localStorage.setItem('mathmate_history', JSON.stringify(history));
-  }, [history]);
+
 
   // Courses come from Supabase when it is configured; the built-in list is the fallback.
   useEffect(() => {
@@ -580,6 +575,39 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
 
   // The allowance comes from the server (the same checkUsage the solve gate enforces), so the
   // number on screen is the number that decides the next question, not a second calculation.
+  // Solved questions come from the server, where row level security restricts every read to this
+  // account's own rows. The old copy in localStorage belonged to whoever used the browser, so it
+  // is deleted rather than migrated: that shared copy is what showed one student another's work.
+  const loadHistory = useCallback(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    try {
+      localStorage.removeItem('mathmate_history');
+    } catch {
+      // private mode: nothing to clean up
+    }
+    void supabase
+      .from('solve_history')
+      .select('id,question,course_id,solution,created_at')
+      .order('created_at', { ascending: false })
+      .limit(50)
+      .then(({ data }) => {
+        if (!Array.isArray(data)) return;
+        setHistory(
+          data.map((row: any) => ({
+            id: String(row.id),
+            courseId: row.course_id || OPEN_MATH_ID,
+            question: String(row.question || ''),
+            solution: row.solution as SolutionResult,
+            timestamp: new Date(row.created_at).toLocaleString(),
+          })),
+        );
+      });
+  }, []);
+
+  useEffect(() => {
+    loadHistory();
+  }, [userEmail, loadHistory]);
+
   const loadAllowance = useCallback(() => {
     if (!isSupabaseConfigured || !supabase) return;
     invokeSolve({ mode: 'usage' })
