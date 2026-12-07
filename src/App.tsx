@@ -180,10 +180,31 @@ const INITIAL_DOCS: ProfessorDoc[] = [
   },
 ];
 
+// Models are inconsistent about delimiters: some send $...$, some \(...\), some bare LaTeX with
+// doubled backslashes. Normalize first so a final answer never prints \cos as text.
+const normalizeMath = (input: string): string => {
+  let t = input;
+  t = t.replace(/\\\\/g, '\\');
+  t = t.replace(/\\\[([\s\S]+?)\\\]/g, (_m, g: string) => `$$${g}$$`);
+  t = t.replace(/\\\(([\s\S]+?)\\\)/g, (_m, g: string) => `$${g}$`);
+  return t;
+};
+
+const looksLikeMath = (s: string): boolean => /\\[a-zA-Z]{2,}|\^|_\{|\\frac|\\sqrt|\\int|\\sum/.test(s);
+
+const renderTex = (tex: string, displayMode: boolean) => {
+  try {
+    const html = katex.renderToString(tex, { displayMode, throwOnError: false });
+    return <span dangerouslySetInnerHTML={{ __html: html }} />;
+  } catch {
+    return <code>{tex}</code>;
+  }
+};
+
 function MathText({ text }: { text: string }) {
   if (!text) return null;
   // Split on $$...$$ or $...$ and render via KaTeX
-  const parts = text.split(/(\$\$[\s\S]+?\$\$|\$[^$]+?\$)/g);
+  const parts = normalizeMath(text).split(/(\$\$[\s\S]+?\$\$|\$[^$]+?\$)/g);
   return (
     <span>
       {parts.map((part, idx) => {
@@ -204,6 +225,21 @@ function MathText({ text }: { text: string }) {
           } catch {
             return <code key={idx}>{tex}</code>;
           }
+        }
+        // A segment carrying LaTeX commands but no delimiters: render it as math instead of
+        // letting the raw commands through. Line by line, so prose around it stays prose.
+        if (looksLikeMath(part)) {
+          const lines = part.split('\n');
+          return (
+            <span key={idx}>
+              {lines.map((line, i) => (
+                <span key={i}>
+                  {looksLikeMath(line) ? renderTex(line.trim(), false) : line}
+                  {i < lines.length - 1 ? '\n' : ''}
+                </span>
+              ))}
+            </span>
+          );
         }
         return <span key={idx}>{part}</span>;
       })}
