@@ -31,6 +31,7 @@ export default function PromoCodes() {
   const [promos, setPromos] = useState<PromoRow[]>([]);
   const [form, setForm] = useState({ code: '', problems: '10', duration: '24', unit: 'hours', accounts: '1' });
   const [busy, setBusy] = useState(false);
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -59,12 +60,8 @@ export default function PromoCodes() {
     }
   };
 
-  const remove = async (code: string, used: number) => {
-    const warn =
-      used > 0
-        ? `Delete ${code}? The code stops existing, but the ${used} redemption${used === 1 ? '' : 's'} and the points already given stay in the record.`
-        : `Delete ${code}? It stops existing. Nothing has redeemed it.`;
-    if (!window.confirm(warn)) return;
+  const remove = async (code: string) => {
+    setConfirmDel(null);
     setErr(null);
     setNote(null);
     const { data, error } = await supabase!.rpc('owner_delete_promo', { p_code: code });
@@ -243,13 +240,31 @@ export default function PromoCodes() {
                       >
                         {c.revoked ? 'Turn on' : 'Turn off'}
                       </button>
-                      <button
-                        onClick={() => void remove(c.code, c.used_count)}
-                        className="px-2 py-1 rounded font-semibold border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300"
-                        title="Removes the code. The redemption record and the points already given stay."
-                      >
-                        Delete
-                      </button>
+                      {confirmDel === c.code ? (
+                        <>
+                          <button
+                            onClick={() => void remove(c.code)}
+                            className="px-2 py-1 rounded font-semibold bg-rose-600 text-white"
+                            title="Removes the code for good. The redemption record and the points already given stay."
+                          >
+                            Confirm delete
+                          </button>
+                          <button
+                            onClick={() => setConfirmDel(null)}
+                            className="px-2 py-1 rounded font-semibold border border-slate-300 dark:border-slate-700"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDel(c.code)}
+                          className="px-2 py-1 rounded font-semibold border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                          title="Removes the code. The redemption record and the points already given stay."
+                        >
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
