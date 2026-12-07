@@ -90,12 +90,15 @@ export default function AdminUsers({ role }: { role: string }) {
       setErr('Enter a whole number for the daily limit, or the word "unlimited".');
       return;
     }
-    const value = unlimited ? -1 : Math.trunc(n);
+    const requested = unlimited ? -1 : Math.trunc(n);
     // Zero is a real setting (it pauses someone), but it is never what an admin means to do quietly.
-    if (value === 0) {
+    if (requested === 0) {
       if (!window.confirm(`Set ${r.email}'s daily limit to 0? They cannot solve anything at all until you raise it again.`)) return;
-    } else if (value > 1000) {
-      if (!window.confirm(`${value} solves a day is more than the whole site can serve. Set it anyway?`)) return;
+    }
+    // The database caps this at 1,000 as well; saying so here means nobody is surprised by what lands.
+    const value = requested > 1000 ? 1000 : requested;
+    if (requested > 1000) {
+      if (!window.confirm(`${requested} is above the 1,000-a-day ceiling, so it will be saved as 1,000. Continue?`)) return;
     }
     void run(
       r.user_id + ':limit',
@@ -370,7 +373,7 @@ export default function AdminUsers({ role }: { role: string }) {
           <p className="text-[11px] text-slate-500">
             A per-user limit overrides the tier default and survives the daily reset; the usage counter still resets
             every 24 hours. Every change is recorded in the admin audit log with who changed what and when.
-          </p>
+. The ceiling is 1,000 a day; type "unlimited" to remove a limit.</p>
         </>
       )}
     </div>
