@@ -254,6 +254,31 @@ export default function App() {
     localStorage.setItem('mathmate_model', selectedModelId);
   }, [selectedModelId]);
 
+  // Courses come from Supabase when it is configured; the built-in list is the fallback.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from('courses')
+        .select('id, code, name, professor_style')
+        .order('code', { ascending: true });
+      if (cancelled || error || !data || data.length === 0) return;
+      const remote: Course[] = data.map((row: any) => ({
+        id: row.id,
+        code: row.code,
+        name: row.name,
+        professorStyle: row.professor_style,
+      }));
+      setCourses(remote);
+      setSelectedCourseId((prev) => (remote.some((c) => c.id === prev) ? prev : remote[0].id));
+      setAdminCourseId((prev) => (remote.some((c) => c.id === prev) ? prev : remote[0].id));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const activeCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
   const activeModel = AI_MODELS.find((m) => m.id === selectedModelId) || AI_MODELS[0];
 
