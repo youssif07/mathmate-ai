@@ -173,6 +173,12 @@ export default function ModelStatus() {
             )}
           </div>
 
+          <p className="text-[11px] text-slate-500">
+            Total left today from Google and OpenRouter: {n(upstream.remaining.today_text_solves)} solves. Text,
+            images and course solves all draw from that same pool, so the three numbers above are the same pool read
+            three ways. The router budget is separate and runs on tokens for the whole month.
+          </p>
+
           {upstream.upstream_exhausted && (
             <div className="flex items-start gap-2 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -317,7 +323,7 @@ export default function ModelStatus() {
                 <td className="px-3 py-2 whitespace-nowrap">{r.latencyMs === null ? '—' : `${(r.latencyMs / 1000).toFixed(1)}s`}</td>
                 <td className="px-3 py-2 whitespace-nowrap text-slate-500">
                   {ago(r.checkedAt)}
-                  {r.cached && <span className="ml-1 text-[10px] text-slate-400">cached</span>}
+                  {r.cached && <span className="ml-1 text-[10px] text-slate-400">(cached)</span>}
                 </td>
                 <td className="px-3 py-2 text-slate-600 dark:text-slate-300 break-words max-w-[420px]">{r.detail}</td>
               </tr>
