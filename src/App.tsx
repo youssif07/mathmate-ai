@@ -28,6 +28,8 @@ import {
   Activity,
   Ticket,
   Building2,
+  Menu,
+  X,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { CREDIT } from './credit';
@@ -488,6 +490,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
 
   // Follow-up state
   const [followUpInput, setFollowUpInput] = useState<string>('');
+  // The sidebar is a full-screen drawer on phones: a 390px screen cannot afford a 288px column.
+  const [navOpen, setNavOpen] = useState(false);
   const [followUpThread, setFollowUpThread] = useState<{ role: 'student' | 'tutor'; text: string }[]>([]);
   const [isFollowingUp, setIsFollowingUp] = useState<boolean>(false);
 
@@ -1030,8 +1034,27 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Mobile top bar: phones get the full width for the page, and the nav opens over it. */}
+      <div className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 no-print">
+        <button
+          onClick={() => setNavOpen(true)}
+          className="flex items-center gap-2 text-sm font-bold"
+          aria-label={lang === 'ar' ? 'القائمة' : 'Menu'}
+        >
+          <Menu className="w-5 h-5" />
+          <span>MathMate AI</span>
+        </button>
+        <span className="text-[11px] font-medium text-slate-500 truncate max-w-[55%]">{userEmail}</span>
+      </div>
+
       {/* Sidebar Navigation */}
-      <aside className="w-full md:w-72 bg-white dark:bg-slate-900 border-b md:border-b-0 md:border-e border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between no-print">
+      <aside
+        className={`no-print ${
+          navOpen
+            ? 'fixed inset-0 z-50 w-full overflow-y-auto bg-white dark:bg-slate-900 p-5 flex flex-col justify-between'
+            : 'hidden'
+        } md:static md:z-auto md:flex md:w-72 md:max-w-none md:border-e border-slate-200 dark:border-slate-800`}
+      >
         <div>
           <div className="flex items-center gap-3 mb-8">
             <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
@@ -1044,6 +1067,13 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               </p>
             </div>
           </div>
+          <button
+            onClick={() => setNavOpen(false)}
+            className="md:hidden absolute top-4 end-4 p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+          >
+            <X className="w-5 h-5" />
+          </button>
 
           <nav className="space-y-1.5">
             {[
@@ -1072,7 +1102,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               return (
                 <button
                   key={item.id}
-                  onClick={() => setActiveTab(item.id as any)}
+                  onClick={() => { setActiveTab(item.id as any); setNavOpen(false); }}
                   className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
                     active
                       ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
