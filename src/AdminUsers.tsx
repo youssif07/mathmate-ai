@@ -399,7 +399,7 @@ export default function AdminUsers({ role }: { role: string }) {
                       </span>
                     </td>
                     <td className="px-3 py-2">
-                      <div className="flex items-center gap-1.5 min-w-[520px]">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-[300px] max-w-[340px]">
                         <input
                           value={draft[r.user_id] ?? ''}
                           onChange={(e) => setDraft((d) => ({ ...d, [r.user_id]: e.target.value }))}
