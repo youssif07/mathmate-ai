@@ -22,6 +22,7 @@ type AuditRow = {
   id: number;
   at: string;
   admin_email: string | null;
+  actor_kind: string | null;
   target_email: string | null;
   action: string;
   old_value: string | null;
@@ -51,7 +52,10 @@ const limitText = (n: number) => (n < 0 ? 'unlimited' : String(n));
 
 // One sentence per audit entry, written the way the owner described it: who did what, to whom.
 const sentence = (a: AuditRow) => {
-  const who = a.admin_email || 'someone';
+  const who =
+    a.actor_kind === 'agent_on_instruction'
+      ? `Instinct, on ${a.admin_email || 'the owner'}'s instruction,`
+      : a.admin_email || 'someone';
   const whom = a.target_email || 'an account';
   const from = a.old_value ?? '';
   const to = a.new_value ?? '';
