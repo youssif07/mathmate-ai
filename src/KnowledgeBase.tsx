@@ -1,6 +1,25 @@
 import { useEffect, useState, useCallback } from 'react';
 import { FileText, RefreshCw, Trash2, X, Download, Upload } from 'lucide-react';
 import { supabase } from './lib/supabase';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+// Text out of the PDF's own text layer, page by page, the way the course sheets were read. A
+// scanned or handwritten page has no text layer, and the caller says so rather than pretending.
+const extractPdfText = async (file: File): Promise<string> => {
+  const buf = await file.arrayBuffer();
+  const doc = await pdfjsLib.getDocument({ data: buf }).promise;
+  let out = '';
+  for (let p = 1; p <= doc.numPages; p += 1) {
+    const page = await doc.getPage(p);
+    const content = await page.getTextContent();
+    const line = content.items.map((item: any) => (item && typeof item.str === 'string' ? item.str : '')).join(' ');
+    out += `--- Page ${p} ---\n${line.trim()}\n`;
+  }
+  return out.trim();
+};
 
 type DocRow = {
   id: string;
@@ -74,13 +93,23 @@ export default function KnowledgeBase({ role }: { role: string }) {
     setUploading(true);
     const safe = file.name.split('/').pop() || 'file.pdf';
     const path = `${courseId}/${Date.now()}-${safe}`;
+    // One upload does both jobs: keep the original bytes, and pull the text out for the solver.
+    let text = '';
+    const looksPdf = (file.type || '').includes('pdf') || safe.toLowerCase().endsWith('.pdf');
+    if (looksPdf) {
+      try {
+        text = await extractPdfText(file);
+      } catch (_e) {
+        text = '';
+      }
+    }
     const up = await supabase.storage.from('course-files').upload(path, file, { contentType: file.type || 'application/octet-stream', upsert: false });
     if (up.error) {
       setErr(up.error.message);
       setUploading(false);
       return;
     }
-    const { error } = await supabase.rpc('staff_attach_document', {
+    const { data: docId, error } = await supabase.rpc('staff_attach_document', {
       p_course_id: courseId,
       p_title: safe,
       p_file_path: path,
@@ -90,7 +119,17 @@ export default function KnowledgeBase({ role }: { role: string }) {
     });
     if (error) setErr(error.message);
     else {
-      setNote(`Stored "${safe}" (${kb(file.size)}). Download returns this exact file.`);
+      let indexed = 0;
+      if (text.trim() && docId) {
+        const set = await supabase.rpc('staff_set_document_text', { doc_id: docId, p_text: text });
+        if (set.error) setErr(set.error.message);
+        else indexed = Number(set.data) || 0;
+      }
+      setNote(
+        indexed > 0
+          ? `Stored "${safe}" (${kb(file.size)}) and indexed ${indexed.toLocaleString()} characters for the solver. Download returns this exact file.`
+          : `Stored "${safe}" (${kb(file.size)}). It has no text layer, so the solver has nothing to read from it yet; the download is still the original file.`
+      );
       await load();
     }
     setUploading(false);
