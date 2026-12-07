@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
-import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma } from 'lucide-react';
+import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma, User } from 'lucide-react';
 import { CREDIT, CREDIT_SHORT } from './credit';
 
 interface AuthGateProps {
@@ -21,6 +21,7 @@ export default function AuthGate({ children }: AuthGateProps) {
   const [checking, setChecking] = useState(true);
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
+  const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,8 +103,17 @@ export default function AuthGate({ children }: AuthGateProps) {
     setBusy(true);
     try {
       if (mode === 'signup') {
-        const { data, error: signUpError } = await supabase.auth.signUp({ email: email.trim(), password });
+        const cleanName = fullName.trim().slice(0, 80);
+        const { data, error: signUpError } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          // Kept on the auth user as well, so the name survives even if the profile row is written later.
+          options: { data: { full_name: cleanName } },
+        });
         if (signUpError) throw signUpError;
+        if (cleanName && data.session) {
+          await supabase.rpc('set_my_name', { p_name: cleanName });
+        }
         if (!data.session) {
           setNotice('Account created. Check your email to confirm, then sign in.');
           setMode('login');
@@ -176,6 +186,24 @@ export default function AuthGate({ children }: AuthGateProps) {
         </p>
 
         <form onSubmit={submit} className="space-y-3">
+          {mode === 'signup' && (
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Full name</span>
+              <div className="mt-1 flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2">
+                <User className="w-4 h-4 text-slate-400" />
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  autoComplete="name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
+                  placeholder="Youssif Salama"
+                />
+              </div>
+            </label>
+          )}
           <label className="block">
             <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Email</span>
             <div className="mt-1 flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2">

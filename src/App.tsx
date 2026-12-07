@@ -292,6 +292,32 @@ const tabFromHash = (): Tab => {
 export default function App({ userEmail = '', onSignOut, role = 'student', roleReady = true }: { userEmail?: string; onSignOut?: () => void; role?: string; roleReady?: boolean } = {}) {
   // Unread count for the Ask a professor section, so the nav shows a badge without opening the page.
   const [askUnread, setAskUnread] = useState(0);
+  // The name the person signed up with, shown as a greeting. Existing accounts have none yet.
+  const [myName, setMyName] = useState('');
+  const [nameDraft, setNameDraft] = useState('');
+  const [editingName, setEditingName] = useState(false);
+  useEffect(() => {
+    if (!userEmail || !isSupabaseConfigured || !supabase) {
+      setMyName('');
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      const r = await supabase!.rpc('my_name');
+      if (alive && !r.error) setMyName(String(r.data || ''));
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [userEmail]);
+  const saveName = async () => {
+    if (!supabase) return;
+    const r = await supabase.rpc('set_my_name', { p_name: nameDraft.trim() });
+    if (!r.error) {
+      setMyName(String(r.data || ''));
+      setEditingName(false);
+    }
+  };
   useEffect(() => {
     if (!userEmail || !isSupabaseConfigured || !supabase) {
       setAskUnread(0);
@@ -1094,15 +1120,52 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           <div className="space-y-6">
             <div className="bg-gradient-to-r from-indigo-600 to-violet-600 rounded-2xl p-6 text-white shadow-sm">
               <h2 className="text-2xl font-bold mb-1">
-                {lang === 'ar'
-                  ? 'مرحباً بك في MathMate AI'
-                  : 'Welcome to MathMate AI – Learn Mathematics the Way Your Professor Teaches It'}
+                {myName
+                  ? lang === 'ar'
+                    ? `أهلاً يا ${myName.split(' ')[0]}`
+                    : `Welcome, ${myName.split(' ')[0]}`
+                  : lang === 'ar'
+                    ? 'مرحباً بك في MathMate AI'
+                    : 'Welcome to MathMate AI – Learn Mathematics the Way Your Professor Teaches It'}
               </h2>
               <p className="text-indigo-100 text-sm mb-4">
                 {lang === 'ar'
                   ? 'حلول خطوة بخطوة مستندة إلى محاضرات وشيتات أستاذك الجامعي.'
                   : 'Step-by-step solutions grounded directly in your professor’s lecture sheets, notation, and preferred techniques.'}
               </p>
+              {userEmail && (
+                <div className="text-xs text-indigo-100 mb-4 -mt-2">
+                  {editingName ? (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={nameDraft}
+                        onChange={(e) => setNameDraft(e.target.value)}
+                        maxLength={80}
+                        placeholder={lang === 'ar' ? 'اسمك بالكامل' : 'Your full name'}
+                        className="px-2 py-1 rounded-lg text-slate-900 text-xs"
+                      />
+                      <button onClick={() => void saveName()} className="px-2 py-1 rounded-lg bg-white text-indigo-700 font-semibold">
+                        {lang === 'ar' ? 'حفظ' : 'Save'}
+                      </button>
+                      <button onClick={() => setEditingName(false)} className="px-2 py-1 rounded-lg border border-white/40">
+                        {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        setNameDraft(myName);
+                        setEditingName(true);
+                      }}
+                      className="underline hover:no-underline"
+                    >
+                      {myName
+                        ? lang === 'ar' ? 'تغيير الاسم' : 'Change your name'
+                        : lang === 'ar' ? 'أضف اسمك' : 'Add your name'}
+                    </button>
+                  )}
+                </div>
+              )}
               <button
                 onClick={() => setActiveTab('solver')}
                 className="bg-white text-indigo-700 px-4 py-2 rounded-xl text-sm font-semibold hover:bg-indigo-50 transition"
