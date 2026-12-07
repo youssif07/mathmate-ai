@@ -213,7 +213,7 @@ export default function AskProfessor({ role }: { role: string }) {
         </div>
       )}
 
-      {rank < 3 && (
+      {rank === 1 && (
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
           <div className="grid gap-2 md:grid-cols-2">
             <label className="flex flex-col gap-1 text-xs">
