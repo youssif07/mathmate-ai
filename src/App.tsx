@@ -275,8 +275,13 @@ function MathText({ text }: { text: string }) {
 }
 
 export default function App({ userEmail = '', onSignOut, role = 'student' }: { userEmail?: string; onSignOut?: () => void; role?: string } = {}) {
-  const isStaff = role === 'professor' || role === 'admin';
-  const isAdmin = role === 'admin';
+  // The same explicit order the server enforces: owner > admin > professor > student. The tabs
+  // below are only a courtesy; every action behind them is refused server-side by role rank.
+  const ROLE_RANK_UI: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
+  const rank = ROLE_RANK_UI[String(role || '').toLowerCase()] ?? 1;
+  const isOwner = rank >= 4;
+  const isAdmin = rank >= 3;
+  const isStaff = rank >= 2;
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'models'>('solver');
@@ -322,7 +327,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
 
   // Admin state
   // The admin role is the authority on the server, so an admin never sees the passcode prompt.
-  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(role === 'admin');
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(rank >= 3);
   const [adminPasscodeInput, setAdminPasscodeInput] = useState<string>('');
   const [adminCourseId, setAdminCourseId] = useState<string>(courses[0]?.id || 'diff-eq');
   const [newCourseName, setNewCourseName] = useState<string>('');
@@ -811,7 +816,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'models', icon: Activity, labelEn: 'Model Status', labelAr: 'حالة الموديلات' },
             ]
               .filter((item) =>
-                item.id === 'models' ? isAdmin : (item.id !== 'admin' && item.id !== 'users') || isStaff
+                item.id === 'models'
+                  ? isOwner
+                  : item.id === 'users'
+                    ? isAdmin
+                    : (item.id !== 'admin') || isStaff
               )
               .map((item) => {
               const Icon = item.icon;
@@ -1453,14 +1462,14 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           </div>
         )}
 
-        {activeTab === 'users' && isStaff && <AdminUsers role={role} />}
+        {activeTab === 'users' && isAdmin && <AdminUsers role={role} />}
 
-        {activeTab === 'models' && isAdmin && <ModelStatus />}
+        {activeTab === 'models' && isOwner && <ModelStatus />}
 
         {/* PROTECTED ADMIN DASHBOARD */}
         {activeTab === 'admin' && isStaff && (
           <div className="space-y-6">
-            {!isAdminUnlocked && role !== 'admin' ? (
+            {!isAdminUnlocked && rank < 3 ? (
               <div className="max-w-md mx-auto bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-4">
                 <div className="w-12 h-12 rounded-2xl bg-indigo-100 dark:bg-indigo-950 text-indigo-600 flex items-center justify-center mx-auto">
                   <Lock className="w-6 h-6" />
