@@ -27,6 +27,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve } from './lib/supabase';
+import { splitProblems } from './lib/splitProblems';
 
 // Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
@@ -266,6 +267,11 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   const [currentSolution, setCurrentSolution] = useState<SolutionResult | null>(null);
   // Which provider/model actually answered the last solve, straight from the server.
   const [answeredBy, setAnsweredBy] = useState<string>('');
+  // Multi-problem PDFs: what the splitter found, what the student kept, and how far the run has got.
+  const [detected, setDetected] = useState<{ index: number; label: string; text: string }[]>([]);
+  const [selectedProblems, setSelectedProblems] = useState<Set<number>>(new Set());
+  const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
+  const [allowance, setAllowance] = useState<{ remaining: number; limit: number; resetsAt: string } | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
   // Follow-up state
@@ -388,7 +394,25 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
             : 'This PDF appears to be a scanned image without selectable text. Please upload a screenshot/photo of the exercise for Vision OCR.'
         );
       } else {
-        setQuestionInput((prev) => `${prev ? prev + '\n\n' : ''}[Extracted from ${file.name}]:\n${text.slice(0, 2500)}`);
+        const split = splitProblems(text, { max: 10 });
+        setDetected(split.problems);
+        setSelectedProblems(new Set(split.problems.map((p) => p.index)));
+        if (split.fallback) {
+          setErrorMsg(
+            lang === 'ar'
+              ? 'لم أجد ترقيماً في هذا الملف، لذا سأتعامل مع النص كمسألة واحدة.'
+              : 'No problem numbering found in this file, so it will be treated as one problem.'
+          );
+        } else if (split.truncated) {
+          setErrorMsg(
+            lang === 'ar'
+              ? 'الملف يحتوي على أكثر من 10 مسائل؛ سأعرض أول 10 فقط.'
+              : 'This file has more than 10 problems; only the first 10 are listed.'
+          );
+        } else {
+          setErrorMsg(null);
+        }
+        setQuestionInput(split.problems[0]?.text || '');
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to parse PDF file.');
@@ -413,8 +437,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
       .map((item) => item.doc);
   };
 
-  const handleSolve = async () => {
-    if (!questionInput.trim() && !uploadedImageBase64) {
+  const handleSolve = async (overrideQuestion?: string) => {
+    const question = (overrideQuestion ?? questionInput).trim();
+    if (!question.trim() && !uploadedImageBase64) {
       setErrorMsg(
         lang === 'ar'
           ? 'يرجى إدخال سؤال رياضي أو رفع صورة / ملف PDF أولاً.'
@@ -427,7 +452,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
     setIsSolving(true);
     setFollowUpThread([]);
 
-    const matchedDocs = isOpenMath ? [] : retrieveRelevantDocs(activeCourse.id, questionInput);
+    const matchedDocs = isOpenMath ? [] : retrieveRelevantDocs(activeCourse.id, question);
     // Uploaded images are read by Gemini (vision); the other models are text-only.
     const solveModel =
       uploadedImageBase64 && activeModel.provider === 'openrouter' ? GEMINI_VISION_MODEL : activeModel;
@@ -441,7 +466,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
             model: solveModel.model,
             course: activeCourse,
             openMath: isOpenMath,
-            question: questionInput,
+            question: question,
             imageBase64: uploadedImageBase64,
             references: matchedDocs,
             language: lang,
@@ -461,7 +486,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
           {
             id: crypto.randomUUID(),
             courseId: activeCourse.id,
-            question: questionInput || uploadedFileName || 'Image Question',
+            question: question || uploadedFileName || 'Image Question',
             solution: data.solution,
             timestamp: new Date().toLocaleString(),
           },
@@ -472,7 +497,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
         await new Promise((r) => setTimeout(r, 900));
         const fallbackSolution: SolutionResult = {
           given: `Course: ${activeCourse.name} (${activeCourse.code}). Input problem: ${
-            questionInput || `[OCR Image: ${uploadedFileName}]`
+            question || `[OCR Image: ${uploadedFileName}]`
           }`,
           required: `Determine the complete analytical solution following the professor's standard notation and step sequence.`,
           relevantFormula: `Professor Methodology Rule: ${activeCourse.professorStyle}`,
@@ -484,7 +509,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
             `Simplify the resulting expression and verify boundary/domain conditions.`,
             `State the final answer clearly and check it against the original conditions.`,
           ],
-          finalAnswer: `Preview answer for: ${questionInput.slice(0, 60) || 'Uploaded Image'}`,
+          finalAnswer: `Preview answer for: ${question.slice(0, 60) || 'Uploaded Image'}`,
           additionalExplanation:
             "This is a preview answer generated on your device so you can try the interface. Once the AI backend is connected, every question gets a full step-by-step solution in your professor's notation.",
           matchedExamples: matchedDocs.map((d) => ({
@@ -497,7 +522,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
           {
             id: crypto.randomUUID(),
             courseId: activeCourse.id,
-            question: questionInput || uploadedFileName || 'Uploaded Question',
+            question: question || uploadedFileName || 'Uploaded Question',
             solution: fallbackSolution,
             timestamp: new Date().toLocaleString(),
           },
@@ -520,6 +545,59 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
         solveTimerRef.current = null;
       }
       setIsSolving(false);
+    }
+  };
+
+
+  // The allowance is read from the server so the student sees it before a multi-problem run starts.
+  useEffect(() => {
+    let cancelled = false;
+    if (!isSupabaseConfigured || !supabase) return;
+    invokeSolve({ mode: 'usage' })
+      .then((u) => {
+        if (!cancelled && u && typeof u.remaining === 'number') {
+          setAllowance({ remaining: u.remaining, limit: u.limit, resetsAt: u.resetsAt });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [userEmail]);
+
+  // Solves each selected problem as its own request, so one failure cannot take the rest down.
+  const runBatch = async () => {
+    const chosen = detected.filter((d) => selectedProblems.has(d.index));
+    if (!chosen.length) return;
+    const room = allowance && allowance.limit >= 0 ? Math.max(0, allowance.remaining) : chosen.length;
+    const toSolve = chosen.slice(0, room);
+    if (!toSolve.length) {
+      setErrorMsg(
+        allowance
+          ? `You have used your ${allowance.limit} solves for today, resets at ${allowance.resetsAt}.`
+          : 'Your daily limit is used up.'
+      );
+      return;
+    }
+    setBatch({ done: 0, total: toSolve.length });
+    for (let i = 0; i < toSolve.length; i++) {
+      setBatch({ done: i, total: toSolve.length });
+      try {
+        await handleSolve(toSolve[i].text);
+      } catch {
+        // keep going: the next problem is independent
+      }
+    }
+    setBatch({ done: toSolve.length, total: toSolve.length });
+    if (toSolve.length < chosen.length) {
+      setErrorMsg(
+        `Solved ${toSolve.length} of ${chosen.length} problems. Your daily limit is used up${
+          allowance ? `; the rest unlock at ${allowance.resetsAt}` : ''
+        }.`
+      );
+    }
+    if (allowance && allowance.limit >= 0) {
+      setAllowance({ ...allowance, remaining: Math.max(0, allowance.remaining - toSolve.length) });
     }
   };
 
@@ -957,6 +1035,71 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 </div>
               )}
 
+              {detected.length > 0 && (
+                <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/30 p-3">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                      {detected.length} problem{detected.length === 1 ? '' : 's'} found in this file
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      {allowance
+                        ? allowance.limit < 0
+                          ? 'Unlimited solves'
+                          : `${Math.max(0, allowance.remaining)} of ${allowance.limit} solves left today`
+                        : ''}
+                    </span>
+                  </div>
+                  <ul className="space-y-1 max-h-40 overflow-auto pr-1">
+                    {detected.map((p) => (
+                      <li key={p.index} className="flex items-start gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={selectedProblems.has(p.index)}
+                          onChange={(e) =>
+                            setSelectedProblems((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) next.add(p.index);
+                              else next.delete(p.index);
+                              return next;
+                            })
+                          }
+                          className="mt-0.5"
+                        />
+                        <span className="text-slate-600 dark:text-slate-300">
+                          <b>{p.label}:</b> {p.text.replace(/\s+/g, ' ').slice(0, 90)}
+                          {p.text.length > 90 ? '...' : ''}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex items-center gap-3 mt-2">
+                    <button
+                      type="button"
+                      onClick={runBatch}
+                      disabled={!selectedProblems.size || batch !== null}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-60"
+                    >
+                      Solve {selectedProblems.size} selected
+                    </button>
+                    {batch && (
+                      <span className="text-[11px] text-indigo-700 dark:text-indigo-300">
+                        solving {Math.min(batch.done + 1, batch.total)} of {batch.total}...
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetected([]);
+                        setSelectedProblems(new Set());
+                      }}
+                      className="text-[11px] text-slate-500 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <div className="flex items-center gap-2">
                   <input
@@ -995,7 +1138,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 <button
                   type="button"
                   disabled={isSolving}
-                  onClick={handleSolve}
+                  onClick={() => handleSolve()}
                   className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition"
                 >
                   <Sparkles className="w-4 h-4" />
