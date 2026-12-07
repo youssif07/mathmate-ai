@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Activity, RefreshCw, AlertTriangle } from 'lucide-react';
-import { invokeSolve } from './lib/supabase';
+import { invokeSolve, supabase } from './lib/supabase';
 
 type ModelRow = {
   provider: string;
@@ -19,6 +19,19 @@ type GeminiQuota = {
   remaining: number;
   exhausted_until: string | null;
   out: boolean;
+};
+
+type LaneUsage = {
+  lane_id: string;
+  label: string;
+  provider: string;
+  model: string;
+  enabled: boolean;
+  daily_limit: number | null;
+  reset_period: string | null;
+  lane_position: number;
+  solves: number;
+  tokens: number;
 };
 
 type Upstream = {
@@ -85,6 +98,7 @@ const word = (status: ModelRow['status']) =>
 export default function ModelStatus() {
   const [rows, setRows] = useState<ModelRow[]>([]);
   const [upstream, setUpstream] = useState<Upstream | null>(null);
+  const [lanes, setLanes] = useState<LaneUsage[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -95,6 +109,10 @@ export default function ModelStatus() {
       const data = await invokeSolve({ mode: 'model_status', force });
       setRows((data?.models || []) as ModelRow[]);
       setUpstream((data?.upstream || null) as Upstream | null);
+      if (supabase) {
+        const lu = await supabase.rpc('owner_lane_usage');
+        if (!lu.error) setLanes((lu.data || []) as LaneUsage[]);
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -106,6 +124,11 @@ export default function ModelStatus() {
     void load(false);
   }, [load]);
 
+  // The true total for today, summed across every lane that answered, with the breakdown below it.
+  const solvesToday = lanes.reduce((sum, l) => sum + l.solves, 0);
+  const tokensToday = lanes.reduce((sum, l) => sum + l.tokens, 0);
+  const busyLanes = lanes.filter((l) => l.solves > 0);
+  const idleLanes = lanes.length - busyLanes.length;
   const working = rows.filter((r) => r.status === 'ok').length;
   const failing = rows.filter((r) => r.status === 'fail').length;
   const tunnelDown = upstream
@@ -151,9 +174,9 @@ export default function ModelStatus() {
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             {stat(
-              'Text solves',
-              n(upstream.remaining.today_text_solves),
-              `Google + OpenRouter, resets ${upstream.resets.gemini}`
+              'Solves today',
+              n(solvesToday),
+              `${busyLanes.length} of ${lanes.length} lanes used, about ${n(tokensToday)} tokens`
             )}
             {stat(
               'PDF / course solves',
@@ -171,6 +194,46 @@ export default function ModelStatus() {
                     upstream.freellmapi.solves_left_course
                   )} course solves`,
               upstream.freellmapi.solves_left_open_math === 0 ? 'bad' : 'good'
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold">Solves today, lane by lane</h3>
+              <span className="text-[11px] text-slate-500">
+                {n(solvesToday)} in total{idleLanes > 0 ? `, ${idleLanes} lanes idle` : ''}
+              </span>
+            </div>
+            {busyLanes.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">Nothing solved yet today.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="text-slate-500">
+                    <tr>
+                      <th className="text-left py-1.5 font-semibold">Lane</th>
+                      <th className="text-left py-1.5 font-semibold">Model</th>
+                      <th className="text-right py-1.5 font-semibold">Solves</th>
+                      <th className="text-right py-1.5 font-semibold">Tokens</th>
+                      <th className="text-left py-1.5 font-semibold pl-4">Allowance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {busyLanes.map((l) => (
+                      <tr key={l.lane_id} className="border-t border-slate-100 dark:border-slate-800">
+                        <td className="py-1.5 font-medium text-slate-800 dark:text-slate-200">{l.label}</td>
+                        <td className="py-1.5 text-slate-500 dark:text-slate-400">{l.model}</td>
+                        <td className="py-1.5 text-right">{n(l.solves)}</td>
+                        <td className="py-1.5 text-right">{n(l.tokens)}</td>
+                        <td className="py-1.5 pl-4 text-slate-500 dark:text-slate-400">
+                          {l.daily_limit === null ? 'no cap set' : `${n(l.solves)} of ${n(l.daily_limit)} a day`}
+                          {l.reset_period === 'month' ? ', resets monthly' : ''}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
 
