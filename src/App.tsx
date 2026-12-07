@@ -312,10 +312,13 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [myUni, setMyUni] = useState<{ id: string; name: string; name_ar: string | null } | null>(null);
   const [uniList, setUniList] = useState<{ id: string; name: string }[]>([]);
   const [uniPick, setUniPick] = useState<string>('');
+  // Whether the server would let this person read course sheets at all (staff, a grant, or a Galala address).
+  const [sheetsOk, setSheetsOk] = useState(false);
   useEffect(() => {
     if (!userEmail || !isSupabaseConfigured || !supabase) {
       setMyUni(null);
       setUniList([]);
+      setSheetsOk(false);
       return;
     }
     let alive = true;
@@ -325,6 +328,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
         const row = (r.data || [])[0];
         setMyUni(row ? { id: row.id, name: row.name, name_ar: row.name_ar } : null);
       }
+      const s = await supabase!.rpc('my_sheets_access');
+      if (alive && !s.error) setSheetsOk(Boolean(s.data));
       const staff = ['professor', 'owner', 'admin'].includes(String(role || '').toLowerCase());
       if (staff) {
         const l = await supabase!.rpc('universities_list');
@@ -1044,7 +1049,15 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
   const uniScopeId = staffViewer ? uniPick || myUni?.id || courses[0]?.universityId || uniList[0]?.id || '' : myUni?.id || '';
   const uniScopedCourses = uniScopeId ? courses.filter((c) => c.universityId === uniScopeId) : [];
   // Staff keep something on screen for every university; a student only ever sees their own.
-  const coursesForView = staffViewer ? (uniScopedCourses.length ? uniScopedCourses : courses) : uniScopedCourses;
+  const coursesForView = staffViewer
+    ? uniScopedCourses.length
+      ? uniScopedCourses
+      : courses
+    : uniScopedCourses.length
+      ? uniScopedCourses
+      : sheetsOk
+        ? courses
+        : [];
   const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
 
   return (
