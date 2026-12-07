@@ -16,18 +16,35 @@ export const supabase = isSupabaseConfigured
  */
 export const invokeSolve = async (body: unknown): Promise<any> => {
   if (!supabase) throw new Error('Backend is not configured.');
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
+  const tokenFor = async (force: boolean): Promise<string> => {
+    if (!force) {
+      const { data } = await supabase!.auth.getSession();
+      if (data.session?.access_token) return data.session.access_token;
+    }
+    const { data } = await supabase!.auth.refreshSession();
+    return data.session?.access_token || '';
+  };
+
+  const call = async (token: string) =>
+    fetch(`${supabaseUrl}/functions/v1/solve-math`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: supabaseAnonKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+
+  let token = await tokenFor(false);
   if (!token) throw new Error('Sign in to solve problems.');
-  const res = await fetch(`${supabaseUrl}/functions/v1/solve-math`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      apikey: supabaseAnonKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
+  let res = await call(token);
+  if (res.status === 401) {
+    // The stored session can lapse while the page stays open: refresh it once and retry.
+    token = await tokenFor(true);
+    if (!token) throw new Error('Your session expired. Sign in again.');
+    res = await call(token);
+  }
   let payload: any = null;
   try {
     payload = await res.json();

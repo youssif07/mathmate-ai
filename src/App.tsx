@@ -30,6 +30,7 @@ import {
 import { supabase, isSupabaseConfigured, invokeSolve } from './lib/supabase';
 import { splitProblems } from './lib/splitProblems';
 import AdminUsers from './AdminUsers';
+import KnowledgeBase from './KnowledgeBase';
 
 // Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
@@ -1348,6 +1349,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     Lock
                   </button>
                 </div>
+
+                <KnowledgeBase role={role} />
 
                 {/* Upload Professor Sheets */}
                 <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
