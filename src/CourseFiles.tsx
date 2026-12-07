@@ -18,7 +18,9 @@ const kb = (bytes: number) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1
 // The files for one course, as the student sees them. The server decides who may list and who may
 // download: sheets_documents() refuses anyone without Sheets access, and the bucket policy refuses
 // them a signed link too, so this component only renders what the server already allowed.
-export default function CourseFiles({ courseId, onCount }: { courseId: string; onCount?: (n: number) => void }) {
+export default function CourseFiles({ courseId, onCount, lang = 'en' }: { courseId: string; onCount?: (n: number) => void; lang?: string }) {
+  const ar = lang === 'ar';
+  const t = (en: string, arText: string) => (ar ? arText : en);
   const [rows, setRows] = useState<SheetRow[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'denied' | 'empty'>('loading');
   const [busy, setBusy] = useState<string | null>(null);
@@ -66,9 +68,9 @@ export default function CourseFiles({ courseId, onCount }: { courseId: string; o
     setBusy(null);
   };
 
-  if (state === 'loading') return <p className="text-[11px] text-slate-500 mt-2">Loading files...</p>;
-  if (state === 'denied') return <p className="text-[11px] text-slate-500 mt-2">Sign in to use this feature.</p>;
-  if (state === 'empty') return <p className="text-[11px] text-slate-500 mt-2">No files for this course yet.</p>;
+  if (state === 'loading') return <p className="text-[11px] text-slate-500 mt-2">{t('Loading files...', 'جارٍ تحميل الملفات...')}</p>;
+  if (state === 'denied') return <p className="text-[11px] text-slate-500 mt-2">{t('Sign in to use this feature.', 'سجّل الدخول لاستخدام هذه الميزة.')}</p>;
+  if (state === 'empty') return <p className="text-[11px] text-slate-500 mt-2">{t('No files for this course yet.', 'لا توجد ملفات لهذا المقرر بعد.')}</p>;
 
   return (
     <div className="mt-3 border-t border-slate-200 dark:border-slate-800 pt-2 space-y-1 max-h-56 overflow-y-auto">
@@ -85,7 +87,7 @@ export default function CourseFiles({ courseId, onCount }: { courseId: string; o
             disabled={busy === r.id}
             className="shrink-0 px-2 py-1 rounded border border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
           >
-            <Download className="w-3 h-3" /> {busy === r.id ? 'Preparing' : 'Download'}
+            <Download className="w-3 h-3" /> {busy === r.id ? t('Preparing', 'جارٍ التجهيز') : t('Download', 'تحميل')}
           </button>
         </div>
       ))}

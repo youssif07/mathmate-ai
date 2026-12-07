@@ -1924,7 +1924,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                         <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-xs font-bold">
                           {course.code}
                         </span>
-                        <span className="text-xs text-slate-500">{count} Professor Sheets</span>
+                        <span className="text-xs text-slate-500">{lang === 'ar' ? `${count} شيت للأستاذ` : `${count} Professor Sheets`}</span>
                       </div>
                       <h3 className="font-bold text-base mb-1">{course.name}</h3>
                       <p className="text-xs text-slate-600 dark:text-slate-400">{course.professorStyle}</p>
@@ -1936,10 +1936,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       }}
                       className="w-full py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white text-xs font-semibold transition"
                     >
-                      Solve in {course.name}
+                      {lang === 'ar' ? `حل مسائل ${course.name}` : `Solve in ${course.name}`}
                     </button>
                     <CourseFiles
                       courseId={course.id}
+                      lang={lang}
                       onCount={(n) =>
                         setSheetCounts((prev) => (prev[course.id] === n ? prev : { ...prev, [course.id]: n }))
                       }
