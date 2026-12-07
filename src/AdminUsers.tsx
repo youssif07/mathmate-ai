@@ -269,7 +269,7 @@ export default function AdminUsers({ role }: { role: string }) {
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <code className="px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-indigo-200 dark:border-indigo-900 font-mono text-sm select-all">
+            <code className="px-2 py-2 rounded-lg bg-white dark:bg-slate-950 border border-indigo-200 dark:border-indigo-900 font-mono text-sm select-all">
               {fresh.password}
             </code>
             <button
@@ -344,23 +344,23 @@ export default function AdminUsers({ role }: { role: string }) {
             <table className="w-full text-xs">
               <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500">
                 <tr>
-                  <th className="text-left px-3 py-2 font-semibold">Email</th>
-                  <th className="text-left px-3 py-2 font-semibold">Role</th>
-                  <th className="text-left px-3 py-2 font-semibold">Tier</th>
-                  <th className="text-left px-3 py-2 font-semibold">Used today</th>
-                  <th className="text-left px-3 py-2 font-semibold">Daily limit</th>
-                  <th className="text-left px-3 py-2 font-semibold">Remaining</th>
-                  <th className="text-left px-3 py-2 font-semibold">Joined</th>
-                  <th className="text-left px-3 py-2 font-semibold">Last active</th>
-                  <th className="text-left px-3 py-2 font-semibold">Status</th>
-                  <th className="text-left px-3 py-2 font-semibold">Controls</th>
+                  <th className="text-left px-2 py-2 font-semibold">Email</th>
+                  <th className="text-left px-2 py-2 font-semibold">Role</th>
+                  <th className="text-left px-2 py-2 font-semibold">Tier</th>
+                  <th className="text-left px-2 py-2 font-semibold">Used today</th>
+                  <th className="text-left px-2 py-2 font-semibold">Daily limit</th>
+                  <th className="text-left px-2 py-2 font-semibold">Remaining</th>
+                  <th className="text-left px-2 py-2 font-semibold">Joined</th>
+                  <th className="text-left px-2 py-2 font-semibold">Last active</th>
+                  <th className="text-left px-2 py-2 font-semibold">Status</th>
+                  <th className="text-left px-2 py-2 font-semibold">Controls</th>
                 </tr>
               </thead>
               <tbody>
                 {shown.map((r) => (
                   <Fragment key={r.user_id}>
                   <tr className="border-t border-slate-100 dark:border-slate-800">
-                    <td className="px-3 py-2 font-medium text-slate-800 dark:text-slate-200">
+                    <td className="px-2 py-2 font-medium text-slate-800 dark:text-slate-200 max-w-[170px] truncate" title={r.email}>
                       {r.email}
                       {r.banned && (
                         <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
@@ -368,24 +368,24 @@ export default function AdminUsers({ role }: { role: string }) {
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-2 capitalize">{r.role}</td>
-                    <td className="px-3 py-2 capitalize">{r.tier}</td>
-                    <td className="px-3 py-2">{r.solves_today}</td>
-                    <td className="px-3 py-2">
+                    <td className="px-2 py-2 capitalize">{r.role}</td>
+                    <td className="px-2 py-2 capitalize">{r.tier}</td>
+                    <td className="px-2 py-2">{r.solves_today}</td>
+                    <td className="px-2 py-2">
                       {limitLabel(r)}
                       {r.override_limit !== null && (
                         <span className="ml-1 text-[10px] text-indigo-600 font-semibold">override</span>
                       )}
                     </td>
-                    <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-200">
+                    <td className="px-2 py-2 font-semibold text-slate-800 dark:text-slate-200">
                       {r.effective_limit < 0 ? 'Unlimited' : `${Math.max(0, r.remaining)} left`}
                       {r.bonus > 0 && (
                         <span className="ml-1 text-[10px] text-emerald-600 font-semibold">+{r.bonus} promo</span>
                       )}
                     </td>
-                    <td className="px-3 py-2">{fmtDate(r.joined)}</td>
-                    <td className="px-3 py-2">{fmtDate(r.last_active)}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">
+                    <td className="px-2 py-2">{fmtDate(r.joined)}</td>
+                    <td className="px-2 py-2">{fmtDate(r.last_active)}</td>
+                    <td className="px-2 py-2 whitespace-nowrap">
                       <span
                         className={`font-semibold ${
                           activeLabel(r.last_active).tone === 'good'
@@ -398,7 +398,7 @@ export default function AdminUsers({ role }: { role: string }) {
                         {activeLabel(r.last_active).text}
                       </span>
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-2 py-2">
                       <div className="flex flex-wrap items-center gap-1.5 min-w-[300px] max-w-[340px]">
                         <input
                           value={draft[r.user_id] ?? ''}
