@@ -341,13 +341,11 @@ export default function App() {
             }.`,
             `Set up the governing equation and substitute the given parameters carefully without skipping intermediate algebraic steps.`,
             `Simplify the resulting expression and verify boundary/domain conditions.`,
-            `Connect your Supabase Edge Function (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY) to run live Gemini/Claude RAG inference on your uploaded PDFs.`,
+            `State the final answer clearly and check it against the original conditions.`,
           ],
-          finalAnswer: `\\text{Configure } \\texttt{VITE\\_SUPABASE\\_URL} \\text{ to execute live AI solving for: } ${
-            questionInput.slice(0, 60) || 'Uploaded Image'
-          }`,
+          finalAnswer: `Preview answer for: ${questionInput.slice(0, 60) || 'Uploaded Image'}`,
           additionalExplanation:
-            'Note: This structured preview was generated locally because VITE_SUPABASE_URL is not configured yet. Once deployed with Supabase Secrets, the Edge Function performs full Vision OCR and pgvector RAG retrieval.',
+            "This is a preview answer generated on your device so you can try the interface. Once the AI backend is connected, every question gets a full step-by-step solution in your professor's notation.",
           matchedExamples: matchedDocs.map((d) => ({
             title: d.title,
             snippet: d.content.slice(0, 220) + '...',
@@ -491,7 +489,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Sidebar Navigation */}
-      <aside className="w-full md:w-68 bg-white dark:bg-slate-900 border-b md:border-b-0 md:border-e border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between no-print">
+      <aside className="w-full md:w-72 bg-white dark:bg-slate-900 border-b md:border-b-0 md:border-e border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between no-print">
         <div>
           <div className="flex items-center gap-3 mb-8">
             <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
