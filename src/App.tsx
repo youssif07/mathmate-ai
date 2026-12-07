@@ -298,6 +298,20 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   // Professor Admin KB belongs to professors and the owner only. An admin is here to run the
   // Users page and nothing else, so this is a named role list, not a rank threshold.
   const canProfessorKB = String(role || '').toLowerCase() === 'professor' || isOwner;
+  // A guest is a visitor using the free trial: no account, two solves, counted on the server.
+  const isGuest = String(role || '').toLowerCase() === 'guest';
+  const [guestLeft, setGuestLeft] = useState<number | null>(null);
+  const guestToken = (() => {
+    try {
+      const saved = localStorage.getItem('mathmate_guest_token');
+      if (saved) return saved;
+      const made = crypto.randomUUID();
+      localStorage.setItem('mathmate_guest_token', made);
+      return made;
+    } catch {
+      return crypto.randomUUID();
+    }
+  })();
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   // Dark unless this browser has explicitly chosen light. The same key is read in index.html so the
   // first paint is already dark, including the login screen.
@@ -546,7 +560,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
             references: matchedDocs,
             language: lang,
             operation: operation === 'auto' ? null : operation,
-        });
+            ...(isGuest ? { guestToken } : {}),
+        }, { anonymous: isGuest });
         const timedOut = new Promise<never>((_, reject) => {
           solveTimerRef.current = setTimeout(
             () => reject(new Error(SOLVE_TIMEOUT_MARKER)),
@@ -557,6 +572,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
         // A newer solve started, so this answer is stale: drop it.
         if (requestId !== solveRequestRef.current) return;
         setAnsweredBy((data as any)?.meta?.answeredBy || '');
+        if (isGuest && (data as any)?.guest) setGuestLeft(Number((data as any).guest.remaining) || 0);
         setCurrentSolution(data.solution);
         setHistory((prev) => [
           {
@@ -638,7 +654,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   // account's own rows. The old copy in localStorage belonged to whoever used the browser, so it
   // is deleted rather than migrated: that shared copy is what showed one student another's work.
   const loadHistory = useCallback(() => {
-    if (!isSupabaseConfigured || !supabase) return;
+    if (!isSupabaseConfigured || !supabase || isGuest) return;
     try {
       localStorage.removeItem('mathmate_history');
     } catch {
@@ -661,7 +677,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
           })),
         );
       });
-  }, []);
+  }, [isGuest]);
 
   useEffect(() => {
     loadHistory();
@@ -975,6 +991,29 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
       {/* Main Content Workspace */}
       <main className="flex-1 p-5 md:p-8 max-w-6xl mx-auto w-full">
+        {isGuest && (
+          <div className="mb-4 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/40 p-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-indigo-800 dark:text-indigo-200">
+              {guestLeft === null
+                ? lang === 'ar'
+                  ? 'أنت تستخدم النسخة التجريبية: حلّان مجانيان بدون حساب.'
+                  : 'You are using the free trial: two solves, no account needed.'
+                : guestLeft > 0
+                  ? lang === 'ar'
+                    ? `بقي لك ${guestLeft} من الحلول المجانية.`
+                    : `${guestLeft} free solve${guestLeft === 1 ? '' : 's'} left.`
+                  : lang === 'ar'
+                    ? 'انتهت الحلول المجانية. أنشئ حساباً مجانياً للمتابعة.'
+                    : 'That was your last free solve. Create a free account to keep going.'}
+            </span>
+            <button
+              onClick={() => onSignOut && onSignOut()}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
+            >
+              {lang === 'ar' ? 'إنشاء حساب / تسجيل الدخول' : 'Create a free account'}
+            </button>
+          </div>
+        )}
         {/* HOME DASHBOARD */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">

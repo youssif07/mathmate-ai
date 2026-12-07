@@ -17,7 +17,7 @@ export const supabase = isSupabaseConfigured
  * supabase.functions.invoke hides the server's message on a non-2xx answer, and the server writes
  * the sentence the student should read ("You have used your 5 solves for today..."), so call it directly.
  */
-export const invokeSolve = async (body: unknown): Promise<any> => {
+export const invokeSolve = async (body: unknown, opts?: { anonymous?: boolean }): Promise<any> => {
   if (!supabase) throw new Error('Backend is not configured.');
   const tokenFor = async (force: boolean): Promise<string> => {
     if (!force) {
@@ -32,7 +32,9 @@ export const invokeSolve = async (body: unknown): Promise<any> => {
     fetch(`${supabaseUrl}/functions/v1/solve-math`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
+        // A guest has no session, so no Authorization header goes out at all; the function
+        // treats a request without one as the free trial.
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         apikey: supabaseAnonKey,
         'Content-Type': 'application/json',
       },
@@ -55,10 +57,11 @@ export const invokeSolve = async (body: unknown): Promise<any> => {
     throw new Error(SESSION_EXPIRED_MESSAGE);
   };
 
-  let token = await tokenFor(false);
-  if (!token) await endSession();
+  const anonymous = opts?.anonymous === true;
+  let token = anonymous ? '' : await tokenFor(false);
+  if (!token && !anonymous) await endSession();
   let res = await call(token);
-  if (res.status === 401) {
+  if (res.status === 401 && !anonymous) {
     // The stored session can lapse while the page stays open: refresh it once and retry.
     let recovered = await tokenFor(true);
     if (!recovered) {

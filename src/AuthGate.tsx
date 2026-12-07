@@ -13,6 +13,8 @@ interface AuthGateProps {
 export default function AuthGate({ children }: AuthGateProps) {
   const [session, setSession] = useState<any>(null);
   const [role, setRole] = useState<string>('student');
+  // A visitor can try two solves before making an account; the server counts them.
+  const [guest, setGuest] = useState(false);
   const [checking, setChecking] = useState(true);
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
@@ -118,6 +120,10 @@ export default function AuthGate({ children }: AuthGateProps) {
     );
   }
 
+  if (guest && !session) {
+    return <>{children({ email: '', role: 'guest', signOut: async () => setGuest(false) })}</>;
+  }
+
   if (session) {
     return <>{children({ email: session.user?.email || '', role, signOut })}</>;
   }
@@ -201,6 +207,19 @@ export default function AuthGate({ children }: AuthGateProps) {
         >
           {mode === 'login' ? 'No account yet? Create one' : 'Already have an account? Sign in'}
         </button>
+
+        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setGuest(true)}
+            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold py-2.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            Try it without an account
+          </button>
+          <p className="mt-2 text-[11px] text-slate-500 text-center">
+            Two free solves. An account keeps your history and lifts the limit.
+          </p>
+        </div>
       </div>
     </div>
   );
