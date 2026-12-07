@@ -282,6 +282,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   const isOwner = rank >= 4;
   const isAdmin = rank >= 3;
   const isStaff = rank >= 2;
+  // Professor Admin KB belongs to professors and the owner only. An admin is here to run the
+  // Users page and nothing else, so this is a named role list, not a rank threshold.
+  const canProfessorKB = String(role || '').toLowerCase() === 'professor' || isOwner;
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'models'>('solver');
@@ -820,7 +823,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   ? isOwner
                   : item.id === 'users'
                     ? isAdmin
-                    : (item.id !== 'admin') || isStaff
+                    : (item.id !== 'admin') || canProfessorKB
               )
               .map((item) => {
               const Icon = item.icon;
@@ -1467,7 +1470,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {activeTab === 'models' && isOwner && <ModelStatus />}
 
         {/* PROTECTED ADMIN DASHBOARD */}
-        {activeTab === 'admin' && isStaff && (
+        {activeTab === 'admin' && canProfessorKB && (
           <div className="space-y-6">
             {!isAdminUnlocked && rank < 3 ? (
               <div className="max-w-md mx-auto bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-4">
