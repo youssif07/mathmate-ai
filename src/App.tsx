@@ -136,6 +136,9 @@ const AI_MODELS: AiModelOption[] = [
 ];
 
 const DEFAULT_MODEL_ID = 'nemotron-nano';
+// A solve that has not answered in 75s is treated as a busy model: the visitor can retry or switch.
+const SOLVE_TIMEOUT_MS = 75000;
+const SOLVE_TIMEOUT_MARKER = '__solve_timeout__';
 // Image questions are read by Gemini; it stays the vision path whatever the picker says.
 const GEMINI_VISION_MODEL = AI_MODELS.find((m) => m.provider === 'gemini') || AI_MODELS[AI_MODELS.length - 1];
 
@@ -271,6 +274,9 @@ export default function App() {
   const [isUploadingDoc, setIsUploadingDoc] = useState<boolean>(false);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  // Guards against a late response landing after a newer solve (or after the timeout).
+  const solveRequestRef = useRef(0);
+  const solveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const adminUploadRef = useRef<HTMLInputElement | null>(null);
 
@@ -418,9 +424,10 @@ export default function App() {
     const solveModel =
       uploadedImageBase64 && activeModel.provider === 'openrouter' ? GEMINI_VISION_MODEL : activeModel;
 
+    const requestId = ++solveRequestRef.current;
     try {
       if (isSupabaseConfigured && supabase) {
-        const { data, error } = await supabase.functions.invoke('solve-math', {
+        const pending = supabase.functions.invoke('solve-math', {
           body: {
             mode: 'solve',
             provider: solveModel.provider,
@@ -433,6 +440,15 @@ export default function App() {
             language: lang,
           },
         });
+        const timedOut = new Promise<never>((_, reject) => {
+          solveTimerRef.current = setTimeout(
+            () => reject(new Error(SOLVE_TIMEOUT_MARKER)),
+            SOLVE_TIMEOUT_MS
+          );
+        });
+        const { data, error } = await Promise.race([pending, timedOut]);
+        // A newer solve started, so this answer is stale: drop it.
+        if (requestId !== solveRequestRef.current) return;
         if (error) throw error;
         setCurrentSolution(data.solution);
         setHistory((prev) => [
@@ -483,9 +499,20 @@ export default function App() {
         ]);
       }
     } catch (err: any) {
-      const detail = await readInvokeError(err);
-      setErrorMsg(describeModelError(detail, solveModel.label));
+      if (requestId !== solveRequestRef.current) return;
+      if (err?.message === SOLVE_TIMEOUT_MARKER) {
+        setErrorMsg(
+          `${solveModel.label} took too long to answer. Try again, or pick another model from the list.`
+        );
+      } else {
+        const detail = await readInvokeError(err);
+        setErrorMsg(describeModelError(detail, solveModel.label));
+      }
     } finally {
+      if (solveTimerRef.current) {
+        clearTimeout(solveTimerRef.current);
+        solveTimerRef.current = null;
+      }
       setIsSolving(false);
     }
   };
