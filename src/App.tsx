@@ -189,6 +189,21 @@ const normalizeMath = (input: string): string => {
   return t;
 };
 
+// The server states the reset as "HH:MM UTC". Show it in the reader's own timezone.
+const parseResetTime = (value?: string): Date | null => {
+  if (!value) return null;
+  const direct = Date.parse(value);
+  if (!Number.isNaN(direct)) return new Date(direct);
+  const m = /^(\d{1,2}):(\d{2})\s*UTC$/i.exec(value.trim());
+  if (!m) return null;
+  const now = new Date();
+  const at = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), Number(m[1]), Number(m[2])),
+  );
+  if (at.getTime() <= Date.now()) at.setUTCDate(at.getUTCDate() + 1);
+  return at;
+};
+
 const looksLikeMath = (s: string): boolean => /\\[a-zA-Z]{2,}|\^|_\{|\\frac|\\sqrt|\\int|\\sum/.test(s);
 
 // A token inside a bare-LaTeX line is math only if it actually looks like math. Sending the
@@ -950,14 +965,19 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                               : 'A PDF or course problem uses one solve, same as a typed question'}
                           </span>
                           <span className="text-slate-500">
-                            {allowance.resetsAt
-                              ? `${lang === 'ar' ? 'يتجدد' : 'Resets'} ${new Date(allowance.resetsAt).toLocaleString(
-                                  undefined,
-                                  { weekday: 'short', hour: 'numeric', minute: '2-digit' },
-                                )} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`
-                              : lang === 'ar'
+                            {(() => {
+                              const at = parseResetTime(allowance.resetsAt);
+                              if (at) {
+                                return `${lang === 'ar' ? 'يتجدد' : 'Resets'} ${at.toLocaleString(undefined, {
+                                  weekday: 'short',
+                                  hour: 'numeric',
+                                  minute: '2-digit',
+                                })} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
+                              }
+                              return lang === 'ar'
                                 ? 'تبدأ نافذة الـ24 ساعة مع أول سؤال'
-                                : 'Your 24-hour window starts with your first question'}
+                                : 'Your 24-hour window starts with your first question';
+                            })()}
                           </span>
                         </>
                       )}
