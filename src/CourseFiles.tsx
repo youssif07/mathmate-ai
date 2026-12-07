@@ -18,7 +18,7 @@ const kb = (bytes: number) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1
 // The files for one course, as the student sees them. The server decides who may list and who may
 // download: sheets_documents() refuses anyone without Sheets access, and the bucket policy refuses
 // them a signed link too, so this component only renders what the server already allowed.
-export default function CourseFiles({ courseId }: { courseId: string }) {
+export default function CourseFiles({ courseId, onCount }: { courseId: string; onCount?: (n: number) => void }) {
   const [rows, setRows] = useState<SheetRow[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'denied' | 'empty'>('loading');
   const [busy, setBusy] = useState<string | null>(null);
@@ -29,23 +29,26 @@ export default function CourseFiles({ courseId }: { courseId: string }) {
     const run = async () => {
       if (!supabase) {
         if (alive) setState('denied');
+        if (onCount) onCount(0);
         return;
       }
       const { data, error } = await supabase.rpc('sheets_documents', { p_course: courseId });
       if (!alive) return;
       if (error) {
         setState('denied');
+        if (onCount) onCount(0);
         return;
       }
       const list = (data || []) as SheetRow[];
       setRows(list);
       setState(list.length ? 'ready' : 'empty');
+      if (onCount) onCount(list.length);
     };
     void run();
     return () => {
       alive = false;
     };
-  }, [courseId]);
+  }, [courseId, onCount]);
 
   const download = async (row: SheetRow) => {
     if (!supabase) return;

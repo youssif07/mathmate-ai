@@ -59,6 +59,8 @@ const sentence = (a: AuditRow) => {
   const whom = a.target_email || 'an account';
   const from = a.old_value ?? '';
   const to = a.new_value ?? '';
+  if (a.action === 'sheets_access_grant') return `${who} gave ${whom} access to the Sheets page`;
+  if (a.action === 'sheets_access_revoke') return `${who} took ${whom}'s access to the Sheets page away`;
   if (a.action === 'set_daily_limit') return `${who} changed the daily limit of ${whom} from ${from} to ${to}`;
   if (a.action === 'reset_password') return `${who} reset the password of ${whom}`;
   if (a.action.startsWith('set_admin_permission:')) {

@@ -306,6 +306,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
     return saved ? JSON.parse(saved) : DEFAULT_COURSES;
   });
 
+  const [sheetCounts, setSheetCounts] = useState<Record<string, number>>({});
   const [docs, setDocs] = useState<ProfessorDoc[]>(() => {
     const saved = localStorage.getItem('mathmate_docs');
     return saved ? JSON.parse(saved) : INITIAL_DOCS;
@@ -1506,7 +1507,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {courses.map((course) => {
-                const count = docs.filter((d) => d.courseId === course.id).length;
+                const count = sheetCounts[course.id] ?? 0;
                 return (
                   <div
                     key={course.id}
@@ -1531,7 +1532,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     >
                       Solve in {course.name}
                     </button>
-                    <CourseFiles courseId={course.id} />
+                    <CourseFiles
+                      courseId={course.id}
+                      onCount={(n) =>
+                        setSheetCounts((prev) => (prev[course.id] === n ? prev : { ...prev, [course.id]: n }))
+                      }
+                    />
                   </div>
                 );
               })}
