@@ -1081,7 +1081,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           navOpen
             ? 'fixed inset-0 z-50 w-full overflow-y-auto bg-white dark:bg-slate-900 p-5 flex flex-col justify-between'
             : 'hidden'
-        } md:static md:z-auto md:flex md:w-72 md:max-w-none md:border-e border-slate-200 dark:border-slate-800`}
+        } md:static md:z-auto md:flex md:w-64 lg:w-72 md:shrink-0 md:max-w-none md:border-e md:p-5 border-slate-200 dark:border-slate-800`}
       >
         <div>
           <div className="flex items-center gap-3 mb-8">
@@ -1138,7 +1138,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   }`}
                 >
                   <Icon className="w-4 h-4" />
-                  <span>{lang === 'ar' ? item.labelAr : item.labelEn}</span>
+                  <span className="whitespace-nowrap">{lang === 'ar' ? item.labelAr : item.labelEn}</span>
                   {item.id === 'courses' && askUnread > 0 && (
                     <span className="ml-auto min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
                       {askUnread > 9 ? '9+' : askUnread}
@@ -1201,7 +1201,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
       </aside>
 
       {/* Main Content Workspace */}
-      <main className="flex-1 p-5 md:p-8 max-w-6xl mx-auto w-full">
+      <main className="flex-1 min-w-0 p-5 md:p-8 max-w-6xl mx-auto w-full">
         {isGuest && (
           <div className="mb-4 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/40 p-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-indigo-800 dark:text-indigo-200">
