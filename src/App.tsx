@@ -25,9 +25,11 @@ import {
   Unlock,
   LayoutDashboard,
   LogOut,
+  Users,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve } from './lib/supabase';
 import { splitProblems } from './lib/splitProblems';
+import AdminUsers from './AdminUsers';
 
 // Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
@@ -206,7 +208,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   const isStaff = role === 'professor' || role === 'admin';
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const [darkMode, setDarkMode] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin'>('solver');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users'>('solver');
 
   const [courses, setCourses] = useState<Course[]>(() => {
     const saved = localStorage.getItem('mathmate_courses');
@@ -245,7 +247,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   const [isFollowingUp, setIsFollowingUp] = useState<boolean>(false);
 
   // Admin state
-  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(false);
+  // The admin role is the authority on the server, so an admin never sees the passcode prompt.
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(role === 'admin');
   const [adminPasscodeInput, setAdminPasscodeInput] = useState<string>('');
   const [adminCourseId, setAdminCourseId] = useState<string>(courses[0]?.id || 'diff-eq');
   const [newCourseName, setNewCourseName] = useState<string>('');
@@ -697,8 +700,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'solver', icon: Calculator, labelEn: 'AI Math Solver', labelAr: 'حلّال المسائل الذكي' },
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
+              { id: 'users', icon: Users, labelEn: 'Users', labelAr: 'المستخدمون' },
             ]
-              .filter((item) => item.id !== 'admin' || isStaff)
+              .filter((item) => (item.id !== 'admin' && item.id !== 'users') || isStaff)
               .map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -1294,10 +1298,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           </div>
         )}
 
+        {activeTab === 'users' && isStaff && <AdminUsers role={role} />}
+
         {/* PROTECTED ADMIN DASHBOARD */}
         {activeTab === 'admin' && isStaff && (
           <div className="space-y-6">
-            {!isAdminUnlocked ? (
+            {!isAdminUnlocked && role !== 'admin' ? (
               <div className="max-w-md mx-auto bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-4">
                 <div className="w-12 h-12 rounded-2xl bg-indigo-100 dark:bg-indigo-950 text-indigo-600 flex items-center justify-center mx-auto">
                   <Lock className="w-6 h-6" />
