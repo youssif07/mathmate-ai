@@ -37,6 +37,15 @@ interface Course {
   professorStyle: string;
 }
 
+// Open Math is not a course: it solves any maths problem with no course context or professor style.
+const OPEN_MATH_ID = 'open-math';
+const OPEN_MATH_COURSE: Course = {
+  id: OPEN_MATH_ID,
+  code: 'Open Math',
+  name: 'Open Math',
+  professorStyle: 'General mathematics: use the standard university-level technique for the problem.',
+};
+
 interface ProfessorDoc {
   id: string;
   courseId: string;
@@ -196,7 +205,7 @@ export default function App() {
     return saved ? JSON.parse(saved) : [];
   });
 
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || 'diff-eq');
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(OPEN_MATH_ID);
   const [selectedModelId, setSelectedModelId] = useState<string>(
     () => localStorage.getItem('mathmate_model') || AI_MODELS[0].id
   );
@@ -271,7 +280,9 @@ export default function App() {
         professorStyle: row.professor_style,
       }));
       setCourses(remote);
-      setSelectedCourseId((prev) => (remote.some((c) => c.id === prev) ? prev : remote[0].id));
+      setSelectedCourseId((prev) =>
+        prev === OPEN_MATH_ID || remote.some((c) => c.id === prev) ? prev : remote[0].id
+      );
       setAdminCourseId((prev) => (remote.some((c) => c.id === prev) ? prev : remote[0].id));
     })();
     return () => {
@@ -279,7 +290,11 @@ export default function App() {
     };
   }, []);
 
-  const activeCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
+  const activeCourse =
+    selectedCourseId === OPEN_MATH_ID
+      ? OPEN_MATH_COURSE
+      : courses.find((c) => c.id === selectedCourseId) || courses[0];
+  const isOpenMath = activeCourse.id === OPEN_MATH_ID;
   const activeModel = AI_MODELS.find((m) => m.id === selectedModelId) || AI_MODELS[0];
 
   const extractPdfText = async (file: File): Promise<string> => {
@@ -358,7 +373,7 @@ export default function App() {
     setIsSolving(true);
     setFollowUpThread([]);
 
-    const matchedDocs = retrieveRelevantDocs(activeCourse.id, questionInput);
+    const matchedDocs = isOpenMath ? [] : retrieveRelevantDocs(activeCourse.id, questionInput);
     // Uploaded images are read by Gemini (vision); the other models are text-only.
     const solveModel = uploadedImageBase64 && activeModel.provider === 'openrouter' ? AI_MODELS[0] : activeModel;
 
@@ -370,6 +385,7 @@ export default function App() {
             provider: solveModel.provider,
             model: solveModel.model,
             course: activeCourse,
+            openMath: isOpenMath,
             question: questionInput,
             imageBase64: uploadedImageBase64,
             references: matchedDocs,
@@ -447,6 +463,7 @@ export default function App() {
             provider: activeModel.provider,
             model: activeModel.model,
             course: activeCourse,
+            openMath: isOpenMath,
             originalQuestion: questionInput,
             currentSolution,
             followUpQuestion: q,
@@ -697,7 +714,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                         <p className="text-xs text-slate-500">{item.timestamp}</p>
                       </div>
                       <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                        {courses.find((c) => c.id === item.courseId)?.code}
+                        {courses.find((c) => c.id === item.courseId)?.code || (item.courseId === OPEN_MATH_ID ? 'Open Math' : '')}
                       </span>
                     </div>
                   ))}
@@ -727,13 +744,22 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   <select
                     value={selectedCourseId}
                     onChange={(e) => setSelectedCourseId(e.target.value)}
-                    className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-medium"
+                    className={`px-3.5 py-2 rounded-xl border text-sm font-medium ${
+                      isOpenMath
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100'
+                        : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800'
+                    }`}
                   >
-                    {courses.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.code} — {c.name}
-                      </option>
-                    ))}
+                    <option value={OPEN_MATH_ID} className="font-semibold">
+                      {lang === 'ar' ? 'Open Math: أي مسألة رياضية' : 'Open Math: any maths problem'}
+                    </option>
+                    <optgroup label={lang === 'ar' ? 'المقررات' : 'Courses'}>
+                      {courses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.name}
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
 
                   <select
@@ -757,6 +783,14 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   </select>
                 </div>
               </div>
+
+              {isOpenMath && (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                  {lang === 'ar'
+                    ? 'Open Math يحل أي مسألة رياضية دون أوراق المقرر أو أسلوب الأستاذ.'
+                    : 'Open Math solves any maths problem without course sheets or professor style.'}
+                </p>
+              )}
 
               {uploadedImageBase64 && (
                 <p className="text-xs text-amber-600 dark:text-amber-400">
