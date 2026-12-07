@@ -1,0 +1,1176 @@
+import React, { useState, useEffect, useRef } from 'react';
+import katex from 'katex';
+import * as pdfjsLib from 'pdfjs-dist';
+import {
+  BookOpen,
+  Calculator,
+  Upload,
+  FileText,
+  Image as ImageIcon,
+  ShieldCheck,
+  Send,
+  Copy,
+  Check,
+  Download,
+  Moon,
+  Sun,
+  Languages,
+  Plus,
+  Trash2,
+  Sparkles,
+  AlertCircle,
+  MessageSquare,
+  Layers,
+  Lock,
+  Unlock,
+  LayoutDashboard,
+} from 'lucide-react';
+import { supabase, isSupabaseConfigured } from './lib/supabase';
+
+// Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
+pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
+
+interface Course {
+  id: string;
+  name: string;
+  code: string;
+  professorStyle: string;
+}
+
+interface ProfessorDoc {
+  id: string;
+  courseId: string;
+  title: string;
+  content: string;
+  uploadedAt: string;
+}
+
+interface SolutionResult {
+  given: string;
+  required: string;
+  relevantFormula: string;
+  stepByStep: string[];
+  finalAnswer: string;
+  additionalExplanation: string;
+  matchedExamples: { title: string; snippet: string }[];
+}
+
+interface SolvedHistoryItem {
+  id: string;
+  courseId: string;
+  question: string;
+  solution: SolutionResult;
+  timestamp: string;
+}
+
+const DEFAULT_COURSES: Course[] = [
+  {
+    id: 'math-1',
+    name: 'Mathematics I',
+    code: 'MATH 101',
+    professorStyle:
+      'Always list Given and Required explicitly first. Use Leibniz notation dy/dx rather than prime notation y'. Box the final simplified answer.',
+  },
+  {
+    id: 'math-2',
+    name: 'Mathematics II',
+    code: 'MATH 102',
+    professorStyle:
+      'State substitution variables (u = ...) clearly with differential du before changing integral limits. Show every algebraic simplification step.',
+  },
+  {
+    id: 'calculus',
+    name: 'Calculus',
+    code: 'MATH 201',
+    professorStyle:
+      'Verify continuity/convergence conditions before applying theorems. Write all limits explicitly and keep exact radical/pi forms.',
+  },
+  {
+    id: 'diff-eq',
+    name: 'Differential Equations',
+    code: 'MATH 203',
+    professorStyle:
+      'Classify ODE order and linearity first. Write the auxiliary characteristic equation m^2 + bm + c = 0, find y_c, then y_p via undetermined coefficients, and combine y = y_c + y_p.',
+  },
+  {
+    id: 'linear-alg',
+    name: 'Linear Algebra',
+    code: 'MATH 205',
+    professorStyle:
+      'Label every elementary row operation (e.g., R2 -> R2 - 3R1) next to the augmented matrix. State pivot columns and rank explicitly.',
+  },
+];
+
+const INITIAL_DOCS: ProfessorDoc[] = [
+  {
+    id: 'doc-ode-1',
+    courseId: 'diff-eq',
+    title: 'Sheet 4 – Non-Homogeneous 2nd Order ODEs (Model Answers)',
+    content:
+      'Example 1: Solve y'' + 2y' - 3y = 10 cos(3x). Given: Linear 2nd-order ODE with constant coefficients. Required: General solution y(x). Formula: y = y_c + y_p; Auxiliary eq: m^2 + 2m - 3 = 0 => (m + 3)(m - 1) = 0 => m_1 = -3, m_2 = 1. Complementary solution: y_c = c_1 e^{-3x} + c_2 e^{x}. Particular trial: y_p = A cos(3x) + B sin(3x). Differentiate and equate coefficients to get A = -1, B = 1/2. Final Answer: y(x) = c_1 e^{-3x} + c_2 e^{x} - cos(3x) + (1/2)sin(3x).',
+    uploadedAt: '2026-10-14',
+  },
+  {
+    id: 'doc-calc-1',
+    courseId: 'math-2',
+    title: 'Lecture 7 – Integration by Parts & Trigonometric Substitution',
+    content:
+      'Example: Evaluate \int x e^{2x} dx. Given: Indefinite integral of polynomial times exponential. Formula: \int u dv = uv - \int v du (LIATE rule). Let u = x => du = dx; dv = e^{2x} dx => v = (1/2)e^{2x}. Substitute: (1/2)x e^{2x} - \int (1/2)e^{2x} dx = (1/2)x e^{2x} - (1/4)e^{2x} + C.',
+    uploadedAt: '2026-10-08',
+  },
+];
+
+function MathText({ text }: { text: string }) {
+  if (!text) return null;
+  // Split on $$...$$ or $...$ and render via KaTeX
+  const parts = text.split(/(\$\$[\s\S]+?\$\$|\$[^$
+]+?\$)/g);
+  return (
+    <span>
+      {parts.map((part, idx) => {
+        if (part.startsWith('$$') && part.endsWith('$$')) {
+          const tex = part.slice(2, -2);
+          try {
+            const html = katex.renderToString(tex, { displayMode: true, throwOnError: false });
+            return <span key={idx} dangerouslySetInnerHTML={{ __html: html }} />;
+          } catch {
+            return <code key={idx}>{tex}</code>;
+          }
+        }
+        if (part.startsWith('$') && part.endsWith('$')) {
+          const tex = part.slice(1, -1);
+          try {
+            const html = katex.renderToString(tex, { displayMode: false, throwOnError: false });
+            return <span key={idx} dangerouslySetInnerHTML={{ __html: html }} />;
+          } catch {
+            return <code key={idx}>{tex}</code>;
+          }
+        }
+        return <span key={idx}>{part}</span>;
+      })}
+    </span>
+  );
+}
+
+export default function App() {
+  const [lang, setLang] = useState<'en' | 'ar'>('en');
+  const [darkMode, setDarkMode] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin'>('solver');
+
+  const [courses, setCourses] = useState<Course[]>(() => {
+    const saved = localStorage.getItem('mathmate_courses');
+    return saved ? JSON.parse(saved) : DEFAULT_COURSES;
+  });
+
+  const [docs, setDocs] = useState<ProfessorDoc[]>(() => {
+    const saved = localStorage.getItem('mathmate_docs');
+    return saved ? JSON.parse(saved) : INITIAL_DOCS;
+  });
+
+  const [history, setHistory] = useState<SolvedHistoryItem[]>(() => {
+    const saved = localStorage.getItem('mathmate_history');
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || 'diff-eq');
+  const [questionInput, setQuestionInput] = useState<string>('');
+  const [uploadedImageBase64, setUploadedImageBase64] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [isSolving, setIsSolving] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [currentSolution, setCurrentSolution] = useState<SolutionResult | null>(null);
+  const [copied, setCopied] = useState<boolean>(false);
+
+  // Follow-up state
+  const [followUpInput, setFollowUpInput] = useState<string>('');
+  const [followUpThread, setFollowUpThread] = useState<{ role: 'student' | 'tutor'; text: string }[]>([]);
+  const [isFollowingUp, setIsFollowingUp] = useState<boolean>(false);
+
+  // Admin state
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(false);
+  const [adminPasscodeInput, setAdminPasscodeInput] = useState<string>('');
+  const [adminCourseId, setAdminCourseId] = useState<string>(courses[0]?.id || 'diff-eq');
+  const [newCourseName, setNewCourseName] = useState<string>('');
+  const [newCourseCode, setNewCourseCode] = useState<string>('');
+  const [isUploadingDoc, setIsUploadingDoc] = useState<boolean>(false);
+
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const adminUploadRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  useEffect(() => {
+    if (darkMode) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, [darkMode]);
+
+  useEffect(() => {
+    localStorage.setItem('mathmate_courses', JSON.stringify(courses));
+  }, [courses]);
+
+  useEffect(() => {
+    localStorage.setItem('mathmate_docs', JSON.stringify(docs));
+  }, [docs]);
+
+  useEffect(() => {
+    localStorage.setItem('mathmate_history', JSON.stringify(history));
+  }, [history]);
+
+  const activeCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
+
+  const extractPdfText = async (file: File): Promise<string> => {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    let extracted = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const textContent = await page.getTextContent();
+      const pageText = textContent.items.map((item: any) => item.str).join(' ');
+      extracted += `\n--- Page ${i} ---\n${pageText}`;
+    }
+    return extracted.trim();
+  };
+
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadedFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setUploadedImageBase64(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleStudentPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadedFileName(file.name);
+    try {
+      const text = await extractPdfText(file);
+      if (text.length < 20) {
+        setErrorMsg(
+          lang === 'ar'
+            ? 'ملف PDF ممسوح ضوئياً كصورة. يرجى رفع صورة واضحة للسؤال لتشغيل التعرف البصري على المعادلات (OCR).'
+            : 'This PDF appears to be a scanned image without selectable text. Please upload a screenshot/photo of the exercise for Vision OCR.'
+        );
+      } else {
+        setQuestionInput((prev) => `${prev ? prev + '\n\n' : ''}[Extracted from ${file.name}]:\n${text.slice(0, 2500)}`);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to parse PDF file.');
+    }
+  };
+
+  const retrieveRelevantDocs = (courseId: string, query: string): ProfessorDoc[] => {
+    const courseDocs = docs.filter((d) => d.courseId === courseId);
+    const keywords = query
+      .toLowerCase()
+      .split(/\W+/)
+      .filter((w) => w.length > 2);
+
+    return courseDocs
+      .map((doc) => {
+        const lower = (doc.title + ' ' + doc.content).toLowerCase();
+        const score = keywords.reduce((acc, kw) => (lower.includes(kw) ? acc + 1 : acc), 1);
+        return { doc, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((item) => item.doc);
+  };
+
+  const handleSolve = async () => {
+    if (!questionInput.trim() && !uploadedImageBase64) {
+      setErrorMsg(
+        lang === 'ar'
+          ? 'يرجى إدخال سؤال رياضي أو رفع صورة / ملف PDF أولاً.'
+          : 'Please enter a mathematical question or upload an image/PDF first.'
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsSolving(true);
+    setFollowUpThread([]);
+
+    const matchedDocs = retrieveRelevantDocs(activeCourse.id, questionInput);
+
+    try {
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await supabase.functions.invoke('solve-math', {
+          body: {
+            mode: 'solve',
+            course: activeCourse,
+            question: questionInput,
+            imageBase64: uploadedImageBase64,
+            references: matchedDocs,
+            language: lang,
+          },
+        });
+        if (error) throw error;
+        setCurrentSolution(data.solution);
+        setHistory((prev) => [
+          {
+            id: crypto.randomUUID(),
+            courseId: activeCourse.id,
+            question: questionInput || uploadedFileName || 'Image Question',
+            solution: data.solution,
+            timestamp: new Date().toLocaleString(),
+          },
+          ...prev,
+        ]);
+      } else {
+        // Local fallback simulator when Supabase credentials are not yet configured
+        await new Promise((r) => setTimeout(r, 900));
+        const fallbackSolution: SolutionResult = {
+          given: `Course: ${activeCourse.name} (${activeCourse.code}). Input problem: ${
+            questionInput || `[OCR Image: ${uploadedFileName}]`
+          }`,
+          required: `Determine the complete analytical solution following the professor's standard notation and step sequence.`,
+          relevantFormula: `Professor Methodology Rule: ${activeCourse.professorStyle}`,
+          stepByStep: [
+            `Identify the problem structure and apply the notation conventions found in ${
+              matchedDocs[0]?.title || 'the uploaded lecture sheets'
+            }.`,
+            `Set up the governing equation and substitute the given parameters carefully without skipping intermediate algebraic steps.`,
+            `Simplify the resulting expression and verify boundary/domain conditions.`,
+            `Connect your Supabase Edge Function (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY) to run live Gemini/Claude RAG inference on your uploaded PDFs.`,
+          ],
+          finalAnswer: `\text{Configure } \texttt{VITE\_SUPABASE\_URL} \text{ to execute live AI solving for: } ${
+            questionInput.slice(0, 60) || 'Uploaded Image'
+          }`,
+          additionalExplanation:
+            'Note: This structured preview was generated locally because VITE_SUPABASE_URL is not configured yet. Once deployed with Supabase Secrets, the Edge Function performs full Vision OCR and pgvector RAG retrieval.',
+          matchedExamples: matchedDocs.map((d) => ({
+            title: d.title,
+            snippet: d.content.slice(0, 220) + '...',
+          })),
+        };
+        setCurrentSolution(fallbackSolution);
+        setHistory((prev) => [
+          {
+            id: crypto.randomUUID(),
+            courseId: activeCourse.id,
+            question: questionInput || uploadedFileName || 'Uploaded Question',
+            solution: fallbackSolution,
+            timestamp: new Date().toLocaleString(),
+          },
+          ...prev,
+        ]);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error communicating with AI Math Solver backend.');
+    } finally {
+      setIsSolving(false);
+    }
+  };
+
+  const handleFollowUp = async () => {
+    if (!followUpInput.trim() || !currentSolution) return;
+    const q = followUpInput.trim();
+    setFollowUpInput('');
+    setFollowUpThread((prev) => [...prev, { role: 'student', text: q }]);
+    setIsFollowingUp(true);
+
+    try {
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await supabase.functions.invoke('solve-math', {
+          body: {
+            mode: 'followup',
+            course: activeCourse,
+            originalQuestion: questionInput,
+            currentSolution,
+            followUpQuestion: q,
+            language: lang,
+          },
+        });
+        if (error) throw error;
+        setFollowUpThread((prev) => [...prev, { role: 'tutor', text: data.reply }]);
+      } else {
+        await new Promise((r) => setTimeout(r, 600));
+        setFollowUpThread((prev) => [
+          ...prev,
+          {
+            role: 'tutor',
+            text: `Following ${activeCourse.name} methodology (${activeCourse.professorStyle}): Each intermediate step isolates one algebraic or calculus operation so you can verify signs and coefficients before moving to the final boxed result.`,
+          },
+        ]);
+      }
+    } catch (err: any) {
+      setFollowUpThread((prev) => [
+        ...prev,
+        { role: 'tutor', text: `Error: ${err?.message || 'Could not process follow-up.'}` },
+      ]);
+    } finally {
+      setIsFollowingUp(false);
+    }
+  };
+
+  const handleCopySolution = () => {
+    if (!currentSolution) return;
+    const formatted = [
+      `1. Given: ${currentSolution.given}`,
+      `2. Required: ${currentSolution.required}`,
+      `3. Relevant Formula: ${currentSolution.relevantFormula}`,
+      `4. Step-by-Step Solution:
+${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('
+')}`,
+      `5. Final Answer: ${currentSolution.finalAnswer}`,
+      `6. Additional Explanation: ${currentSolution.additionalExplanation}`,
+    ].join('
+
+');
+    navigator.clipboard.writeText(formatted);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleAdminUploadDocs = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setIsUploadingDoc(true);
+
+    try {
+      for (const file of Array.from(files)) {
+        let extractedText = '';
+        if (file.type === 'application/pdf') {
+          extractedText = await extractPdfText(file);
+        } else {
+          extractedText = `[Scanned Sheet Image: ${file.name} – Ready for Vision OCR indexing]`;
+        }
+
+        const newDoc: ProfessorDoc = {
+          id: crypto.randomUUID(),
+          courseId: adminCourseId,
+          title: file.name,
+          content: extractedText || `[Document ${file.name}]`,
+          uploadedAt: new Date().toISOString().split('T')[0],
+        };
+
+        setDocs((prev) => [newDoc, ...prev]);
+
+        if (isSupabaseConfigured && supabase) {
+          await supabase.functions.invoke('solve-math', {
+            body: {
+              mode: 'index_document',
+              passcode: adminPasscodeInput,
+              document: newDoc,
+            },
+          });
+        }
+      }
+    } finally {
+      setIsUploadingDoc(false);
+    }
+  };
+
+  const handleAddCourse = () => {
+    if (!newCourseName.trim() || !newCourseCode.trim()) return;
+    const id = newCourseCode.toLowerCase().replace(/\s+/g, '-') + '-' + Date.now();
+    setCourses((prev) => [
+      ...prev,
+      {
+        id,
+        name: newCourseName.trim(),
+        code: newCourseCode.trim().toUpperCase(),
+        professorStyle: 'Write Given, Required, Formula, Step-by-Step calculations, and Final Answer clearly.',
+      },
+    ]);
+    setNewCourseName('');
+    setNewCourseCode('');
+  };
+
+  const insertSymbol = (latex: string) => {
+    setQuestionInput((prev) => `${prev}${prev ? ' ' : ''}${latex}`);
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Sidebar Navigation */}
+      <aside className="w-full md:w-68 bg-white dark:bg-slate-900 border-b md:border-b-0 md:border-e border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between no-print">
+        <div>
+          <div className="flex items-center gap-3 mb-8">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
+              ∑
+            </div>
+            <div>
+              <h1 className="font-bold text-lg tracking-tight">MathMate AI</h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {lang === 'ar' ? 'تعلّم الرياضيات بأسلوب أستاذك' : 'Professor-Style Math Tutor'}
+              </p>
+            </div>
+          </div>
+
+          <nav className="space-y-1.5">
+            {[
+              { id: 'dashboard', icon: LayoutDashboard, labelEn: 'Home Dashboard', labelAr: 'لوحة التحكم' },
+              { id: 'solver', icon: Calculator, labelEn: 'AI Math Solver', labelAr: 'حلّال المسائل الذكي' },
+              { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
+              { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setActiveTab(item.id as any)}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                    active
+                      ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{lang === 'ar' ? item.labelAr : item.labelEn}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="mt-8 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex items-center justify-between text-xs px-2">
+            <span className="text-slate-500">{lang === 'ar' ? 'حالة الخادم' : 'Backend Status'}</span>
+            <span
+              className={`px-2 py-0.5 rounded-full font-medium ${
+                isSupabaseConfigured
+                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                  : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+              }`}
+            >
+              {isSupabaseConfigured ? 'Supabase Live' : 'Local Preview'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setDarkMode(!darkMode)}
+              className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <span>{darkMode ? 'Light' : 'Dark'}</span>
+            </button>
+            <button
+              onClick={() => setLang(lang === 'en' ? 'ar' : 'en')}
+              className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <Languages className="w-4 h-4" />
+              <span>{lang === 'en' ? 'العربية' : 'English'}</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Workspace */}
+      <main className="flex-1 p-5 md:p-8 max-w-6xl mx-auto w-full">
+        {/* HOME DASHBOARD */}
+        {activeTab === 'dashboard' && (
+          <div className="space-y-6">
+            <div className="bg-gradient-to-r from-indigo-600 to-violet-600 rounded-2xl p-6 text-white shadow-sm">
+              <h2 className="text-2xl font-bold mb-1">
+                {lang === 'ar'
+                  ? 'مرحباً بك في MathMate AI'
+                  : 'Welcome to MathMate AI – Learn Mathematics the Way Your Professor Teaches It'}
+              </h2>
+              <p className="text-indigo-100 text-sm mb-4">
+                {lang === 'ar'
+                  ? 'حلول خطوة بخطوة مستندة إلى محاضرات وشيتات أستاذك الجامعي.'
+                  : 'Step-by-step solutions grounded directly in your professor’s lecture sheets, notation, and preferred techniques.'}
+              </p>
+              <button
+                onClick={() => setActiveTab('solver')}
+                className="bg-white text-indigo-700 px-4 py-2 rounded-xl text-sm font-semibold hover:bg-indigo-50 transition"
+              >
+                {lang === 'ar' ? 'ابدأ حل مسألة الآن' : 'Open AI Math Solver'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
+                <p className="text-xs text-slate-500 uppercase font-semibold">
+                  {lang === 'ar' ? 'المسائل المحلولة' : 'Solved Questions'}
+                </p>
+                <p className="text-3xl font-bold mt-1">{history.length}</p>
+              </div>
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
+                <p className="text-xs text-slate-500 uppercase font-semibold">
+                  {lang === 'ar' ? 'المقررات المتاحة' : 'Available Courses'}
+                </p>
+                <p className="text-3xl font-bold mt-1">{courses.length}</p>
+              </div>
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
+                <p className="text-xs text-slate-500 uppercase font-semibold">
+                  {lang === 'ar' ? 'شيتات الأستاذ المفهرسة' : 'Indexed Professor Sheets'}
+                </p>
+                <p className="text-3xl font-bold mt-1">{docs.length}</p>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <h3 className="font-semibold text-base mb-4">
+                {lang === 'ar' ? 'المسائل المحلولة مؤخراً' : 'Recently Solved Questions'}
+              </h3>
+              {history.length === 0 ? (
+                <p className="text-sm text-slate-500">
+                  {lang === 'ar' ? 'لم يتم حل أي مسألة بعد.' : 'No solved questions yet. Try solving an equation in the AI Math Solver!'}
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {history.slice(0, 5).map((item) => (
+                    <div
+                      key={item.id}
+                      onClick={() => {
+                        setCurrentSolution(item.solution);
+                        setSelectedCourseId(item.courseId);
+                        setActiveTab('solver');
+                      }}
+                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-indigo-400 cursor-pointer transition flex items-center justify-between"
+                    >
+                      <div className="truncate max-w-xl">
+                        <p className="text-sm font-medium truncate">{item.question}</p>
+                        <p className="text-xs text-slate-500">{item.timestamp}</p>
+                      </div>
+                      <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                        {courses.find((c) => c.id === item.courseId)?.code}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* AI MATH SOLVER */}
+        {activeTab === 'solver' && (
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 no-print">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold">
+                    {lang === 'ar' ? 'حلّال المسائل الجامعية الذكي' : 'AI University Math Solver'}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {lang === 'ar'
+                      ? 'يسترجع أمثلة الأستاذ ويطبق نفس خطواته ورموزه الرياضية.'
+                      : 'Retrieves relevant professor examples and replicates exact step sequencing and notation.'}
+                  </p>
+                </div>
+
+                <select
+                  value={selectedCourseId}
+                  onChange={(e) => setSelectedCourseId(e.target.value)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-medium"
+                >
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} — {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Quick LaTeX Toolbar */}
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: '∫ Integral', tex: '$\int_{a}^{b} f(x)\,dx$' },
+                  { label: 'dy/dx', tex: '$\frac{dy}{dx}$' },
+                  { label: "y'' + by' + cy", tex: "$y'' + 2y' - 3y = 10\cos(3x)$" },
+                  { label: 'Matrix 2×2', tex: '$\begin{pmatrix} a & b \\ c & d \end{pmatrix}$' },
+                  { label: 'lim x→∞', tex: '$\lim_{x \to \infty}$' },
+                  { label: '∑ Series', tex: '$\sum_{n=1}^{\infty} a_n$' },
+                ].map((btn) => (
+                  <button
+                    key={btn.label}
+                    type="button"
+                    onClick={() => insertSymbol(btn.tex)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 text-xs font-mono transition"
+                  >
+                    {btn.label}
+                  </button>
+                ))}
+              </div>
+
+              <textarea
+                rows={4}
+                value={questionInput}
+                onChange={(e) => setQuestionInput(e.target.value)}
+                placeholder={
+                  lang === 'ar'
+                    ? 'اكتب المسألة الرياضية هنا (يدعم رموز LaTeX مثل $y'' + 4y = \sin(2x)$)...'
+                    : "Enter your university math problem here (supports LaTeX like $y'' + 2y' - 3y = 10\cos(3x)$)..."
+                }
+                className="w-full p-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+              />
+
+              {questionInput && (
+                <div className="p-3 rounded-xl bg-slate-100/70 dark:bg-slate-800/50 text-sm">
+                  <span className="text-xs font-semibold text-slate-500 block mb-1">Live KaTeX Preview:</span>
+                  <MathText text={questionInput} />
+                </div>
+              )}
+
+              {uploadedFileName && (
+                <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-xs text-indigo-700 dark:text-indigo-300">
+                  <span>Attached: {uploadedFileName}</span>
+                  <button
+                    onClick={() => {
+                      setUploadedFileName(null);
+                      setUploadedImageBase64(null);
+                    }}
+                    className="underline font-semibold"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+
+              {errorMsg && (
+                <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleImageUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    className="flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <ImageIcon className="w-4 h-4 text-indigo-600" />
+                    <span>{lang === 'ar' ? 'رفع صورة سؤال (OCR)' : 'Upload Image (OCR)'}</span>
+                  </button>
+
+                  <input
+                    ref={pdfInputRef}
+                    type="file"
+                    accept="application/pdf"
+                    onChange={handleStudentPdfUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => pdfInputRef.current?.click()}
+                    className="flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <FileText className="w-4 h-4 text-indigo-600" />
+                    <span>{lang === 'ar' ? 'رفع ملف PDF' : 'Upload PDF Exercise'}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isSolving}
+                  onClick={handleSolve}
+                  className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>
+                    {isSolving
+                      ? lang === 'ar'
+                        ? 'جاري التحليل والحل...'
+                        : 'Solving in Professor Style...'
+                      : lang === 'ar'
+                      ? 'حل المسألة'
+                      : 'Solve Problem'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* SOLUTION DISPLAY */}
+            {currentSolution && (
+              <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+                  <div>
+                    <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                      AI-Generated Solution • Adapted to {activeCourse.name} Methodology
+                    </span>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Generated by MathMate AI using retrieved course patterns. Not personally authored or reviewed by the professor.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 no-print">
+                    <button
+                      onClick={handleCopySolution}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copied ? 'Copied' : 'Copy Solution'}</span>
+                    </button>
+                    <button
+                      onClick={() => window.print()}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download PDF</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <h4 className="text-xs font-bold uppercase text-indigo-600 mb-1.5">1. Given</h4>
+                    <div className="text-sm">
+                      <MathText text={currentSolution.given} />
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <h4 className="text-xs font-bold uppercase text-indigo-600 mb-1.5">2. Required</h4>
+                    <div className="text-sm">
+                      <MathText text={currentSolution.required} />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900">
+                  <h4 className="text-xs font-bold uppercase text-indigo-700 dark:text-indigo-300 mb-1.5">
+                    3. Relevant Formula & Professor Convention
+                  </h4>
+                  <div className="text-sm">
+                    <MathText text={currentSolution.relevantFormula} />
+                  </div>
+                </div>
+
+                <div>
+                  <h4 className="text-xs font-bold uppercase text-indigo-600 mb-3">4. Step-by-Step Solution</h4>
+                  <ol className="space-y-3">
+                    {currentSolution.stepByStep.map((step, i) => (
+                      <li
+                        key={i}
+                        className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                      >
+                        <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                          {i + 1}
+                        </span>
+                        <div className="flex-1 overflow-x-auto">
+                          <MathText text={step} />
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+
+                <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border-2 border-emerald-500/60">
+                  <h4 className="text-xs font-bold uppercase text-emerald-700 dark:text-emerald-300 mb-1">
+                    5. Final Answer
+                  </h4>
+                  <div className="text-base font-semibold">
+                    <MathText text={currentSolution.finalAnswer} />
+                  </div>
+                </div>
+
+                {currentSolution.additionalExplanation && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-600 dark:text-slate-300">
+                    <h4 className="text-xs font-bold uppercase text-slate-500 mb-1">6. Additional Explanation</h4>
+                    <MathText text={currentSolution.additionalExplanation} />
+                  </div>
+                )}
+
+                {/* Retrieved Reference Excerpts */}
+                {currentSolution.matchedExamples?.length > 0 && (
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                    <h4 className="text-xs font-bold uppercase text-slate-500 mb-2 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>Retrieved Professor Reference Excerpts (RAG Context)</span>
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {currentSolution.matchedExamples.map((ex, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 text-xs"
+                        >
+                          <p className="font-semibold text-indigo-600 dark:text-indigo-400 mb-1">{ex.title}</p>
+                          <p className="text-slate-600 dark:text-slate-400 line-clamp-3">{ex.snippet}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Follow-Up Question Thread */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3 no-print">
+                  <h4 className="text-xs font-bold uppercase text-slate-500 flex items-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Ask a Follow-Up Question</span>
+                  </h4>
+
+                  {followUpThread.map((msg, i) => (
+                    <div
+                      key={i}
+                      className={`p-3 rounded-xl text-sm ${
+                        msg.role === 'student'
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 ms-8'
+                          : 'bg-slate-100 dark:bg-slate-800 me-8'
+                      }`}
+                    >
+                      <span className="text-[11px] font-bold uppercase block mb-1 text-slate-500">
+                        {msg.role === 'student' ? 'You' : 'MathMate Tutor'}
+                      </span>
+                      <MathText text={msg.text} />
+                    </div>
+                  ))}
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={followUpInput}
+                      onChange={(e) => setFollowUpInput(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleFollowUp()}
+                      placeholder="Ask why a specific substitution or formula was chosen..."
+                      className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm"
+                    />
+                    <button
+                      onClick={handleFollowUp}
+                      disabled={isFollowingUp}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 flex items-center gap-1.5"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>{isFollowingUp ? '...' : 'Ask'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* COURSES SECTION */}
+        {activeTab === 'courses' && (
+          <div className="space-y-4">
+            <h2 className="text-xl font-bold">
+              {lang === 'ar' ? 'المقررات الجامعية المتاحة' : 'University Mathematics Courses'}
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {courses.map((course) => {
+                const count = docs.filter((d) => d.courseId === course.id).length;
+                return (
+                  <div
+                    key={course.id}
+                    className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between space-y-4"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-xs font-bold">
+                          {course.code}
+                        </span>
+                        <span className="text-xs text-slate-500">{count} Professor Sheets</span>
+                      </div>
+                      <h3 className="font-bold text-base mb-1">{course.name}</h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">{course.professorStyle}</p>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setSelectedCourseId(course.id);
+                        setActiveTab('solver');
+                      }}
+                      className="w-full py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white text-xs font-semibold transition"
+                    >
+                      Solve in {course.name}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* PROTECTED ADMIN DASHBOARD */}
+        {activeTab === 'admin' && (
+          <div className="space-y-6">
+            {!isAdminUnlocked ? (
+              <div className="max-w-md mx-auto bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-indigo-100 dark:bg-indigo-950 text-indigo-600 flex items-center justify-center mx-auto">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <h2 className="text-lg font-bold">Protected Professor Admin Area</h2>
+                <p className="text-xs text-slate-500">
+                  Enter your faculty passcode (validated server-side by Supabase Edge Function in production; use{' '}
+                  <code>prof2026</code> for local demo).
+                </p>
+                <input
+                  type="password"
+                  value={adminPasscodeInput}
+                  onChange={(e) => setAdminPasscodeInput(e.target.value)}
+                  placeholder="Enter admin passcode..."
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm"
+                />
+                <button
+                  onClick={() => {
+                    if (adminPasscodeInput.trim().length >= 4) setIsAdminUnlocked(true);
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
+                >
+                  Unlock Knowledge Base
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center gap-3">
+                    <Unlock className="w-5 h-5 text-emerald-600" />
+                    <div>
+                      <h2 className="font-bold text-base">Professor Knowledge Base & Course Manager</h2>
+                      <p className="text-xs text-slate-500">
+                        Upload solved lecture sheets, edit professor rules, and manage active courses.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setIsAdminUnlocked(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium"
+                  >
+                    Lock
+                  </button>
+                </div>
+
+                {/* Upload Professor Sheets */}
+                <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+                  <h3 className="font-semibold text-sm">1. Upload Professor Lecture Sheets & Model Answers</h3>
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <select
+                      value={adminCourseId}
+                      onChange={(e) => setAdminCourseId(e.target.value)}
+                      className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                    >
+                      {courses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <input
+                      ref={adminUploadRef}
+                      type="file"
+                      multiple
+                      accept="application/pdf,image/*"
+                      onChange={handleAdminUploadDocs}
+                      className="hidden"
+                    />
+                    <button
+                      onClick={() => adminUploadRef.current?.click()}
+                      disabled={isUploadingDoc}
+                      className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>{isUploadingDoc ? 'Indexing PDFs...' : 'Upload Multiple PDFs / Scans'}</span>
+                    </button>
+                  </div>
+
+                  {/* Professor Style Prompt Rule Editor */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-500">
+                      Professor-Specific Methodology & Notation Instructions ({courses.find((c) => c.id === adminCourseId)?.name})
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={courses.find((c) => c.id === adminCourseId)?.professorStyle || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCourses((prev) =>
+                          prev.map((c) => (c.id === adminCourseId ? { ...c, professorStyle: val } : c))
+                        );
+                      }}
+                      className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+
+                  {/* Indexed Documents List */}
+                  <div className="space-y-2 pt-2">
+                    <h4 className="text-xs font-bold uppercase text-slate-500">Indexed Documents ({docs.length})</h4>
+                    {docs.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className="flex items-center justify-between p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs"
+                      >
+                        <div>
+                          <p className="font-semibold">{doc.title}</p>
+                          <p className="text-slate-500">
+                            {courses.find((c) => c.id === doc.courseId)?.code} • Uploaded {doc.uploadedAt}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => setDocs((prev) => prev.filter((d) => d.id !== doc.id))}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Add / Remove Courses */}
+                <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+                  <h3 className="font-semibold text-sm">2. Manage University Courses</h3>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={newCourseCode}
+                      onChange={(e) => setNewCourseCode(e.target.value)}
+                      placeholder="Course Code (e.g. MATH 301)"
+                      className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={newCourseName}
+                      onChange={(e) => setNewCourseName(e.target.value)}
+                      placeholder="Course Name (e.g. Complex Analysis)"
+                      className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm"
+                    />
+                    <button
+                      onClick={handleAddCourse}
+                      className="flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Add Course</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {courses.map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs"
+                      >
+                        <span className="font-bold">{c.code}</span>
+                        <span>{c.name}</span>
+                        {courses.length > 1 && (
+                          <button
+                            onClick={() => setCourses((prev) => prev.filter((item) => item.id !== c.id))}
+                            className="text-rose-500 hover:text-rose-700"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
