@@ -68,6 +68,12 @@ const clock = (iso: string | null): string => {
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
+// A cooldown carries a timestamp; a spent quota carries a phrase. Do not glue "until" onto a phrase.
+const outLabel = (value: string | null): string => {
+  if (!value) return 'out';
+  return Number.isNaN(new Date(value).getTime()) ? `out (${value})` : `out until ${clock(value)}`;
+};
+
 const n = (v: number | null | undefined): string => (typeof v === 'number' ? v.toLocaleString() : '—');
 
 const dotClass = (status: ModelRow['status']) =>
@@ -208,7 +214,7 @@ export default function ModelStatus() {
                       <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">{g.model}</span>
                       {g.out ? (
                         <span className="text-rose-600 dark:text-rose-400 font-semibold">
-                          out{g.exhausted_until ? ` until ${clock(g.exhausted_until)}` : ''}
+                          {outLabel(g.exhausted_until)}
                         </span>
                       ) : (
                         <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
@@ -228,7 +234,7 @@ export default function ModelStatus() {
                   </div>
                   {upstream.openrouter.out ? (
                     <div className="text-xs text-rose-600 dark:text-rose-400 font-semibold">
-                      out{upstream.openrouter.exhausted_until ? ` until ${clock(upstream.openrouter.exhausted_until)}` : ''}
+                      {outLabel(upstream.openrouter.exhausted_until)}
                     </div>
                   ) : (
                     <div className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
