@@ -125,7 +125,10 @@ const describeModelError = (raw: string): string => {
   const original = String(raw || '');
   const text = original.toLowerCase();
   // Our own access messages are already written for the student: show them as they are.
-  if (/you have used your .* solves for today|sign in to solve problems/.test(text)) return original;
+  if (/you have used your .* solves for today|sign in to solve problems|session expired/.test(text)) return original;
+  if (/no provider could answer/.test(text)) {
+    return 'The tutor is at capacity right now and could not answer. This question counted toward today\'s solves; try again in a few minutes.';
+  }
   if (/quota|rate limit|429|exceeded/.test(text)) {
     return 'Every model is busy or out of quota right now. Try again in a few minutes.';
   }
