@@ -36,6 +36,16 @@ type IpBan = {
   lifted_at: string | null;
 };
 
+type Guest = {
+  token: string;
+  ip: string | null;
+  user_agent: string | null;
+  solves: number;
+  first_seen: string;
+  last_seen: string;
+  banned: boolean;
+};
+
 type Counts = {
   viewer: string;
   total: number;
@@ -46,7 +56,7 @@ type Counts = {
   solves_today: number;
 };
 
-type Filter = 'all' | 'student' | 'university' | 'professor' | 'admin';
+type Filter = 'all' | 'student' | 'university' | 'professor' | 'admin' | 'guests';
 
 const fmtDate = (iso: string | null) => {
   if (!iso) return '—';
@@ -77,6 +87,7 @@ export default function AdminUsers({ role }: { role: string }) {
   const [ipDraft, setIpDraft] = useState('');
   const [ipNote, setIpNote] = useState('');
   const [ips, setIps] = useState<IpBan[]>([]);
+  const [guests, setGuests] = useState<Guest[]>([]);
 
   const load = useCallback(async () => {
     if (!supabase) {
@@ -92,6 +103,8 @@ export default function AdminUsers({ role }: { role: string }) {
     else setRows((r.data || []) as Row[]);
     const ip = await supabase.rpc('staff_ip_bans');
     if (!ip.error) setIps((ip.data || []) as IpBan[]);
+    const g = await supabase.rpc('owner_guest_sessions');
+    if (!g.error) setGuests((g.data || []) as Guest[]);
   }, [isAdmin]);
 
   useEffect(() => {
@@ -325,7 +338,7 @@ export default function AdminUsers({ role }: { role: string }) {
       {isAdmin && (
         <>
           <div className="flex flex-wrap gap-2">
-            {(['all', 'student', 'university', 'professor', 'admin'] as Filter[]).map((f) => (
+            {(['all', 'student', 'university', 'professor', 'admin', 'guests'] as Filter[]).map((f) => (
               <button
                 key={f}
                 onClick={() => setFilter(f)}
@@ -340,6 +353,87 @@ export default function AdminUsers({ role }: { role: string }) {
             ))}
           </div>
 
+          {filter === 'guests' ? (
+            <>
+            <p className="text-[11px] text-slate-500">
+              Guests are people who used the site without signing in. Each row is one browser session, keyed by a token
+              that browser keeps, with the IP it came from. IP is a rough identifier: mobile networks and whole campuses
+              can put many people behind one address, so check the solve count and timing before banning.
+            </p>
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500">
+                  <tr>
+                    <th className="text-left px-2 py-2 font-semibold">Guest IP</th>
+                    <th className="text-left px-2 py-2 font-semibold">Role</th>
+                    <th className="text-left px-2 py-2 font-semibold">Tier</th>
+                    <th className="text-left px-2 py-2 font-semibold">Solves</th>
+                    <th className="text-left px-2 py-2 font-semibold">Daily limit</th>
+                    <th className="text-left px-2 py-2 font-semibold">Remaining</th>
+                    <th className="text-left px-2 py-2 font-semibold">First seen</th>
+                    <th className="text-left px-2 py-2 font-semibold">Last active</th>
+                    <th className="text-left px-2 py-2 font-semibold">Status</th>
+                    <th className="text-left px-2 py-2 font-semibold">Controls</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {guests.map((g) => (
+                    <tr key={g.token} className="border-t border-slate-100 dark:border-slate-800">
+                      <td className="px-2 py-2 font-mono text-slate-800 dark:text-slate-200 max-w-[170px]">
+                        {g.ip || 'no IP'}
+                        {g.banned && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
+                            banned
+                          </span>
+                        )}
+                        <div className="text-[10px] text-slate-400 truncate max-w-[165px]" title={g.user_agent || ''}>
+                          {g.user_agent || 'unknown device'}
+                        </div>
+                      </td>
+                      <td className="px-2 py-2 capitalize">guest</td>
+                      <td className="px-2 py-2 capitalize">guest</td>
+                      <td className="px-2 py-2">{g.solves}</td>
+                      <td className="px-2 py-2">2 / session</td>
+                      <td className="px-2 py-2 text-slate-500">—</td>
+                      <td className="px-2 py-2">{fmtDate(g.first_seen)}</td>
+                      <td className="px-2 py-2">{fmtDate(g.last_seen)}</td>
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            g.banned ? 'text-rose-600' : Date.now() - new Date(g.last_seen).getTime() < 86400000 ? 'text-emerald-600' : 'text-amber-600'
+                          }`}
+                        >
+                          {g.banned ? 'Banned' : Date.now() - new Date(g.last_seen).getTime() < 86400000 ? 'Active today' : 'Idle'}
+                        </span>
+                      </td>
+                      <td className="px-2 py-2">
+                        <button
+                          onClick={() => setIpBan(g.ip || '', !g.banned, 'Guest session, ' + g.solves + ' solves')}
+                          disabled={!g.ip || busy === 'ip:' + g.ip}
+                          title={g.ip ? 'Bans every guest and signed-in user on this address.' : 'No IP recorded for this session.'}
+                          className={`flex items-center gap-1 px-2 py-1 rounded font-semibold disabled:opacity-40 ${
+                            g.banned
+                              ? 'bg-emerald-600 text-white'
+                              : 'border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          <Ban className="w-3 h-3" /> {g.banned ? 'Unban' : 'Ban'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {!guests.length && (
+                    <tr>
+                      <td colSpan={10} className="px-3 py-6 text-center text-slate-500">
+                        No guest sessions recorded yet. A row appears the first time someone solves without signing in.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            </>
+          ) : (
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500">
@@ -531,6 +625,7 @@ export default function AdminUsers({ role }: { role: string }) {
               </tbody>
             </table>
           </div>
+          )}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
             <div className="flex items-center gap-2 text-sm font-bold">
               <Ban className="w-4 h-4 text-rose-600" /> IP bans
