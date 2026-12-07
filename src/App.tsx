@@ -101,6 +101,18 @@ const DEFAULT_COURSES: Course[] = [
   },
 ];
 
+interface AiModelOption {
+  id: string;
+  label: string;
+  provider: 'gemini' | 'openrouter';
+  model: string;
+}
+
+// Only models that have been tried against the live backend are listed here.
+const AI_MODELS: AiModelOption[] = [
+  { id: 'gemini-flash', label: 'Gemini 3.5 Flash', provider: 'gemini', model: 'gemini-3.5-flash' },
+];
+
 const INITIAL_DOCS: ProfessorDoc[] = [
   {
     id: 'doc-ode-1',
@@ -172,6 +184,9 @@ export default function App() {
   });
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || 'diff-eq');
+  const [selectedModelId, setSelectedModelId] = useState<string>(
+    () => localStorage.getItem('mathmate_model') || AI_MODELS[0].id
+  );
   const [questionInput, setQuestionInput] = useState<string>('');
   const [uploadedImageBase64, setUploadedImageBase64] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
@@ -222,7 +237,12 @@ export default function App() {
     localStorage.setItem('mathmate_history', JSON.stringify(history));
   }, [history]);
 
+  useEffect(() => {
+    localStorage.setItem('mathmate_model', selectedModelId);
+  }, [selectedModelId]);
+
   const activeCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
+  const activeModel = AI_MODELS.find((m) => m.id === selectedModelId) || AI_MODELS[0];
 
   const extractPdfText = async (file: File): Promise<string> => {
     const arrayBuffer = await file.arrayBuffer();
@@ -301,12 +321,16 @@ export default function App() {
     setFollowUpThread([]);
 
     const matchedDocs = retrieveRelevantDocs(activeCourse.id, questionInput);
+    // Uploaded images are read by Gemini (vision); the other models are text-only.
+    const solveModel = uploadedImageBase64 && activeModel.provider === 'openrouter' ? AI_MODELS[0] : activeModel;
 
     try {
       if (isSupabaseConfigured && supabase) {
         const { data, error } = await supabase.functions.invoke('solve-math', {
           body: {
             mode: 'solve',
+            provider: solveModel.provider,
+            model: solveModel.model,
             course: activeCourse,
             question: questionInput,
             imageBase64: uploadedImageBase64,
@@ -382,6 +406,8 @@ export default function App() {
         const { data, error } = await supabase.functions.invoke('solve-math', {
           body: {
             mode: 'followup',
+            provider: activeModel.provider,
+            model: activeModel.model,
             course: activeCourse,
             originalQuestion: questionInput,
             currentSolution,
@@ -659,18 +685,48 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   </p>
                 </div>
 
-                <select
-                  value={selectedCourseId}
-                  onChange={(e) => setSelectedCourseId(e.target.value)}
-                  className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-medium"
-                >
-                  {courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.code} — {c.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <select
+                    value={selectedCourseId}
+                    onChange={(e) => setSelectedCourseId(e.target.value)}
+                    className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-medium"
+                  >
+                    {courses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={selectedModelId}
+                    onChange={(e) => setSelectedModelId(e.target.value)}
+                    disabled={Boolean(uploadedImageBase64)}
+                    title={
+                      uploadedImageBase64
+                        ? lang === 'ar'
+                          ? 'حل الصور يتم عبر Gemini'
+                          : 'Image questions are solved by Gemini'
+                        : undefined
+                    }
+                    className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-medium disabled:opacity-60"
+                  >
+                    {AI_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+
+              {uploadedImageBase64 && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  {lang === 'ar'
+                    ? 'حل الصور يتم عبر Gemini، لذا تم تعطيل اختيار النموذج لهذا السؤال.'
+                    : 'Image questions are solved by Gemini, so the model picker is off for this question.'}
+                </p>
+              )}
 
               {/* Quick LaTeX Toolbar */}
               <div className="flex flex-wrap gap-1.5">

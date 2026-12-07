@@ -6,6 +6,64 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+
+const jsonResponse = (payload: unknown, status = 200) =>
+  new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+
+// Models sometimes wrap JSON in code fences or add a sentence; pull the object out.
+const parseJsonBlock = (text: string) => {
+  const cleaned = text.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('The AI model did not return a readable JSON solution.');
+  }
+};
+
+const callGemini = async (apiKey: string, model: string, parts: any[], jsonMode: boolean) => {
+  const res = await fetch(`${GEMINI_BASE}/${model}:generateContent?key=${apiKey}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts }],
+      ...(jsonMode ? { generationConfig: { responseMimeType: 'application/json' } } : {}),
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `Gemini request failed (${res.status}).`);
+  }
+  return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+};
+
+const callOpenRouter = async (apiKey: string, model: string, prompt: string) => {
+  const res = await fetch(OPENROUTER_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      'HTTP-Referer': 'https://youssif07.github.io/mathmate-ai/',
+      'X-Title': 'MathMate AI',
+    },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }),
+  });
+  const data = await res.json();
+  if (!res.ok || data?.error) {
+    throw new Error(data?.error?.message || `OpenRouter request failed (${res.status}).`);
+  }
+  return data.choices?.[0]?.message?.content || '';
+};
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -17,12 +75,24 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 
-    if (!geminiApiKey) {
-      throw new Error('Missing GEMINI_API_KEY secret in Supabase Edge Function.');
-    }
-
     const supabase = createClient(supabaseUrl, serviceRoleKey);
     const body = await req.json();
+
+    // Provider routing: Gemini by default, OpenRouter when the visitor picks one of its models.
+    const openRouterKey = Deno.env.get('OPENROUTER_API_KEY');
+    const provider: 'gemini' | 'openrouter' = body.provider === 'openrouter' ? 'openrouter' : 'gemini';
+    const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
+
+    if (provider === 'openrouter') {
+      if (!openRouterKey) {
+        return jsonResponse({ error: 'OPENROUTER_API_KEY is not configured on the server.' }, 500);
+      }
+      if (!requestedModel) {
+        return jsonResponse({ error: 'No OpenRouter model was selected.' }, 400);
+      }
+    } else if (!geminiApiKey) {
+      throw new Error('Missing GEMINI_API_KEY secret in Supabase Edge Function.');
+    }
 
     // 1. Admin Document Indexing
     if (body.mode === 'index_document') {
@@ -55,18 +125,15 @@ Previous Solution: ${JSON.stringify(body.currentSolution)}
 Student Follow-up Question: ${body.followUpQuestion}
 Respond clearly in ${body.language === 'ar' ? 'Arabic' : 'English'} using KaTeX ($...$ or $$...$$) for math.`;
 
-      const aiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${geminiApiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-        }
-      );
-      const aiData = await aiRes.json();
-      const reply = aiData.candidates?.[0]?.content?.parts?.[0]?.text || 'Unable to generate reply.';
-      return new Response(JSON.stringify({ reply }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      const followUpModel =
+        provider === 'openrouter' ? requestedModel : requestedModel || 'gemini-3.5-flash-lite';
+      const reply =
+        provider === 'openrouter'
+          ? await callOpenRouter(openRouterKey!, followUpModel, prompt)
+          : await callGemini(geminiApiKey!, followUpModel, [{ text: prompt }], false);
+      return jsonResponse({
+        reply: reply || 'Unable to generate reply.',
+        meta: { provider, model: followUpModel },
       });
     }
 
@@ -112,34 +179,28 @@ STRICT RULES:
       }
     }
 
-    const aiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${geminiApiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: { responseMimeType: 'application/json' },
-        }),
-      }
-    );
+    const solveModel = provider === 'openrouter' ? requestedModel : requestedModel || 'gemini-3.5-flash';
+    const questionText = `${systemPrompt}\n\nStudent Question:\n${
+      body.question || 'Solve the attached image problem.'
+    }`;
 
-    const aiData = await aiRes.json();
-    const rawText = aiData.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(rawText);
+    const rawText =
+      provider === 'openrouter'
+        ? await callOpenRouter(openRouterKey!, solveModel, questionText)
+        : await callGemini(geminiApiKey!, solveModel, parts, true);
 
-    return new Response(
-      JSON.stringify({
-        solution: {
-          ...parsed,
-          matchedExamples: (body.references || []).map((r: any) => ({
-            title: r.title,
-            snippet: r.content.slice(0, 220) + '...',
-          })),
-        },
-      }),
-      { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
+    const parsed = parseJsonBlock(rawText || '{}');
+
+    return jsonResponse({
+      solution: {
+        ...parsed,
+        matchedExamples: (body.references || []).map((r: any) => ({
+          title: r.title,
+          snippet: r.content.slice(0, 220) + '...',
+        })),
+      },
+      meta: { provider, model: solveModel },
+    });
   } catch (err: any) {
     return new Response(JSON.stringify({ error: err.message }), {
       status: 500,
