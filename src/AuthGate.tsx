@@ -92,6 +92,8 @@ export default function AuthGate({ children }: AuthGateProps) {
       setError(
         /invalid login credentials/i.test(raw)
           ? 'That email and password do not match an account.'
+          : /email not confirmed|not confirmed/i.test(raw)
+          ? 'Confirm your email first: open the link we sent you, then sign in.'
           : /already registered|already exists/i.test(raw)
           ? 'That email already has an account. Sign in instead.'
           : /password/i.test(raw)
