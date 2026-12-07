@@ -131,28 +131,38 @@ const SOLVE_TIMEOUT_MS = 100000;
 const SOLVE_TIMEOUT_MARKER = '__solve_timeout__';
 
 // Turn whatever the backend or provider said into one plain sentence for the visitor.
-const describeModelError = (raw: string): string => {
+const describeModelError = (raw: string, ar = false): string => {
+  const M = (en: string, arText: string) => (ar ? arText : en);
   const original = String(raw || '');
   const text = original.toLowerCase();
   // Our own access messages are already written for the student: show them as they are.
   if (/you have used your .* solves for today|sign in to solve problems|session expired/.test(text)) return original;
   if (/vision model|paste the question as text/.test(text)) return original;
   if (/no provider could answer/.test(text)) {
-    return 'The tutor is at capacity right now and could not answer. Your quota is unchanged; try again in a few minutes.';
+    return M(
+      'The tutor is at capacity right now and could not answer. Your quota is unchanged; try again in a few minutes.',
+      'المدرّس مشغول بالكامل حاليًا ولم يتمكن من الإجابة. رصيدك لم يتغيّر؛ جرّب تاني بعد كام دقيقة.',
+    );
   }
   if (/quota|rate limit|429|exceeded/.test(text)) {
-    return 'Every model is busy or out of quota right now. Try again in a few minutes.';
+    return M(
+      'Every model is busy or out of quota right now. Try again in a few minutes.',
+      'كل الموديلات مشغولة أو رصيدها خلص حاليًا. جرّب تاني بعد كام دقيقة.',
+    );
   }
   if (/cut short|length limit|max_tokens|maxoutputtokens|token limit/.test(text)) {
-    return 'The answer was cut short before it finished. Try again.';
+    return M('The answer was cut short before it finished. Try again.', 'الإجابة اتقطعت قبل ما تخلص. جرّب تاني.');
   }
   if (/high demand|503|unavailable|overload|busy/.test(text)) {
-    return 'The tutor is busy right now. Try again in a minute.';
+    return M('The tutor is busy right now. Try again in a minute.', 'المدرّس مشغول حاليًا. جرّب تاني بعد دقيقة.');
   }
   if (/api key|unauthorized|forbidden|401|403|not configured/.test(text)) {
-    return 'The tutor could not be reached because of a server problem. Try again in a minute.';
+    return M(
+      'The tutor could not be reached because of a server problem. Try again in a minute.',
+      'تعذّر الوصول للمدرّس بسبب مشكلة في السيرفر. جرّب تاني بعد دقيقة.',
+    );
   }
-  return 'The tutor did not return a usable answer. Try again in a minute.';
+  return M('The tutor did not return a usable answer. Try again in a minute.', 'المدرّس مرجّعش إجابة صالحة. جرّب تاني بعد دقيقة.');
 };
 
 // The edge function returns {error: "..."} with a non-2xx status; pull that text out of the error.
@@ -729,7 +739,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
           setErrorMsg(SESSION_EXPIRED_MESSAGE);
           onSignOut?.();
         } else {
-          setErrorMsg(describeModelError(detail));
+          setErrorMsg(describeModelError(detail, lang === 'ar'));
         }
       }
     } finally {
@@ -933,7 +943,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       const detail = await readInvokeError(err);
       setFollowUpThread((prev) => [
         ...prev,
-        { role: 'tutor', text: detail === SESSION_EXPIRED_MESSAGE ? detail : describeModelError(detail) },
+        { role: 'tutor', text: detail === SESSION_EXPIRED_MESSAGE ? detail : describeModelError(detail, lang === 'ar') },
       ]);
     } finally {
       setIsFollowingUp(false);
