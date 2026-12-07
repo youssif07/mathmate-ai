@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
-import { RefreshCw, ShieldCheck, Users } from 'lucide-react';
-import { supabase } from './lib/supabase';
+import { RefreshCw, ShieldCheck, Users, KeyRound, Copy, Check } from 'lucide-react';
+import { invokeSolve, supabase } from './lib/supabase';
 
 type Row = {
   user_id: string;
@@ -44,6 +44,8 @@ export default function AdminUsers({ role }: { role: string }) {
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [fresh, setFresh] = useState<{ email: string; password: string } | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
     if (!supabase) {
@@ -106,6 +108,32 @@ export default function AdminUsers({ role }: { role: string }) {
     );
   };
 
+  // A reset sets a new password and shows it once. Nothing can read an existing one.
+  const resetPassword = async (r: Row) => {
+    setBusy(r.user_id + ':reset-pass');
+    setErr(null);
+    setNote(null);
+    setCopied(false);
+    try {
+      const data = await invokeSolve({ mode: 'admin_reset_password', user_id: r.user_id });
+      setFresh({ email: data?.email || r.email, password: String(data?.password || '') });
+      setNote(`New password set for ${data?.email || r.email}.`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const activeLabel = (iso: string | null): { text: string; tone: 'good' | 'warn' | 'bad' } => {
+    if (!iso) return { text: 'Never signed in', tone: 'bad' };
+    const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+    if (days <= 0) return { text: 'Active today', tone: 'good' };
+    if (days === 1) return { text: 'Active yesterday', tone: 'good' };
+    if (days <= 7) return { text: `Active ${days} days ago`, tone: 'warn' };
+    return { text: `Inactive ${days} days`, tone: 'bad' };
+  };
+
   const shown = rows.filter((r) => {
     if (filter === 'all') return true;
     if (filter === 'student') return r.role === 'student';
@@ -135,6 +163,46 @@ export default function AdminUsers({ role }: { role: string }) {
           <RefreshCw className="w-3.5 h-3.5" /> Refresh
         </button>
       </div>
+
+      <p className="text-[11px] text-slate-500">
+        Supabase stores passwords as hashes, so no one, admin included, can read an existing one. The per-user action
+        below sets a brand new password and shows it to you once to pass on. It is a reset, not a reveal.
+      </p>
+
+      {fresh && (
+        <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-indigo-800 dark:text-indigo-200">
+              <KeyRound className="w-4 h-4" /> New password for {fresh.email}
+            </div>
+            <button
+              onClick={() => setFresh(null)}
+              className="text-[11px] text-indigo-700 dark:text-indigo-300 underline"
+            >
+              Done
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-indigo-200 dark:border-indigo-900 font-mono text-sm select-all">
+              {fresh.password}
+            </code>
+            <button
+              onClick={() => {
+                void navigator.clipboard.writeText(fresh.password);
+                setCopied(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+          <p className="text-[11px] text-indigo-800 dark:text-indigo-200">
+            This replaced the old password and will not be shown again after you close it. Send it to the student
+            yourself; nothing here stores it.
+          </p>
+        </div>
+      )}
 
       {counts && (
         <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
@@ -197,6 +265,7 @@ export default function AdminUsers({ role }: { role: string }) {
                   <th className="text-left px-3 py-2 font-semibold">Daily limit</th>
                   <th className="text-left px-3 py-2 font-semibold">Joined</th>
                   <th className="text-left px-3 py-2 font-semibold">Last active</th>
+                  <th className="text-left px-3 py-2 font-semibold">Status</th>
                   <th className="text-left px-3 py-2 font-semibold">Controls</th>
                 </tr>
               </thead>
@@ -215,6 +284,19 @@ export default function AdminUsers({ role }: { role: string }) {
                     </td>
                     <td className="px-3 py-2">{fmtDate(r.joined)}</td>
                     <td className="px-3 py-2">{fmtDate(r.last_active)}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      <span
+                        className={`font-semibold ${
+                          activeLabel(r.last_active).tone === 'good'
+                            ? 'text-emerald-600'
+                            : activeLabel(r.last_active).tone === 'warn'
+                              ? 'text-amber-600'
+                              : 'text-rose-600'
+                        }`}
+                      >
+                        {activeLabel(r.last_active).text}
+                      </span>
+                    </td>
                     <td className="px-3 py-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <input
@@ -238,6 +320,14 @@ export default function AdminUsers({ role }: { role: string }) {
                         >
                           Reset today
                         </button>
+                        <button
+                          onClick={() => void resetPassword(r)}
+                          disabled={busy === r.user_id + ':reset-pass'}
+                          className="px-2 py-1 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 font-semibold disabled:opacity-50"
+                          title="Sets a new password and shows it once. It cannot show the existing one."
+                        >
+                          Reset password
+                        </button>
                         <select
                           value={r.role === 'admin' ? 'admin' : r.role === 'professor' ? 'professor' : r.tier === 'university' ? 'university' : 'student'}
                           onChange={(e) => setTier(r, e.target.value)}
@@ -255,7 +345,7 @@ export default function AdminUsers({ role }: { role: string }) {
                 ))}
                 {!shown.length && (
                   <tr>
-                    <td colSpan={8} className="px-3 py-6 text-center text-slate-500">
+                    <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
                       No users match this filter.
                     </td>
                   </tr>
