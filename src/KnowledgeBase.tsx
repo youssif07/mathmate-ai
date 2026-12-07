@@ -30,10 +30,10 @@ type DocRow = {
   file_name: string | null;
   file_path: string | null;
   byte_size: number | null;
+  uploaded_at_fmt?: string;
 };
 
 const kb = (bytes: number) => (bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`);
-const fmt = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 const UI_RANK: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
 
@@ -244,8 +244,8 @@ export default function KnowledgeBase({ role }: { role: string }) {
             <tr>
               <th className="text-left px-3 py-2 font-semibold">Course</th>
               <th className="text-left px-3 py-2 font-semibold">Title</th>
-              <th className="text-left px-3 py-2 font-semibold">Size</th>
-              <th className="text-left px-3 py-2 font-semibold">Indexed</th>
+              <th className="text-left px-3 py-2 font-semibold">File</th>
+              <th className="text-left px-3 py-2 font-semibold">Solver text</th>
               <th className="text-left px-3 py-2 font-semibold">Open</th>
             </tr>
           </thead>
@@ -254,8 +254,16 @@ export default function KnowledgeBase({ role }: { role: string }) {
               <tr key={r.id} className="border-t border-slate-100 dark:border-slate-800">
                 <td className="px-3 py-2 uppercase text-slate-500">{r.course_id}</td>
                 <td className="px-3 py-2 font-medium text-slate-800 dark:text-slate-200">{r.title}</td>
-                <td className="px-3 py-2">{kb(r.chars)}</td>
-                <td className="px-3 py-2">{fmt(r.uploaded_at)}</td>
+                <td className="px-3 py-2 text-slate-500">{r.byte_size ? kb(Number(r.byte_size)) : 'no original'}</td>
+                <td className="px-3 py-2">
+                  {r.chars > 0 ? (
+                    <span>{r.chars.toLocaleString()} chars</span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-400 font-semibold">
+                      file only, not indexed
+                    </span>
+                  )}
+                </td>
                 <td className="px-3 py-2">
                   <div className="flex items-center gap-1.5">
                     <button
