@@ -1013,9 +1013,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
   // Courses are scoped to the viewer's university. Staff can switch which university they look at.
   const staffViewer = canProfessorKB || isAdmin;
-  const uniScopeId = staffViewer ? uniPick || myUni?.id || uniList[0]?.id || '' : myUni?.id || '';
+  const uniScopeId = staffViewer ? uniPick || myUni?.id || courses[0]?.universityId || uniList[0]?.id || '' : myUni?.id || '';
   const uniScopedCourses = uniScopeId ? courses.filter((c) => c.universityId === uniScopeId) : [];
-  const coursesForView = staffViewer ? uniScopedCourses : uniScopedCourses.length ? uniScopedCourses : courses;
+  const coursesForView = uniScopedCourses.length ? uniScopedCourses : courses;
   const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
 
   return (
