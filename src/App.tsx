@@ -119,10 +119,9 @@ interface AiModelOption {
 
 // Only models that returned a real solution from the live backend are listed here.
 const AI_MODELS: AiModelOption[] = [
-  { id: 'gemini-flash', label: 'Gemini 3.5 Flash', provider: 'gemini', model: 'gemini-3.5-flash' },
   {
     id: 'nemotron-nano',
-    label: 'Nemotron Nano (free)',
+    label: 'Nemotron Nano (free) - default',
     provider: 'openrouter',
     model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   },
@@ -133,7 +132,44 @@ const AI_MODELS: AiModelOption[] = [
     model: 'nvidia/nemotron-3.5-super-vl:free',
   },
   { id: 'auto-free', label: 'OpenRouter Auto (free)', provider: 'openrouter', model: 'openrouter/free' },
+  { id: 'gemini-flash', label: 'Gemini 3.5 Flash (small daily quota)', provider: 'gemini', model: 'gemini-3.5-flash' },
 ];
+
+const DEFAULT_MODEL_ID = 'nemotron-nano';
+// Image questions are read by Gemini; it stays the vision path whatever the picker says.
+const GEMINI_VISION_MODEL = AI_MODELS.find((m) => m.provider === 'gemini') || AI_MODELS[AI_MODELS.length - 1];
+
+// Turn whatever the backend or provider said into one plain sentence for the visitor.
+const describeModelError = (raw: string, modelLabel: string): string => {
+  const text = String(raw || '').toLowerCase();
+  if (/quota|rate limit|429|exceeded/.test(text)) {
+    return `${modelLabel} has hit its usage limit for now. Pick another model from the list and try again, or come back later.`;
+  }
+  if (/cut short|length limit|max_tokens|maxoutputtokens|token limit/.test(text)) {
+    return 'The answer was cut short before it finished. Try again, or pick another model from the list.';
+  }
+  if (/high demand|503|unavailable|overload|busy/.test(text)) {
+    return `${modelLabel} is busy right now. Try again in a minute, or pick another model from the list.`;
+  }
+  if (/api key|unauthorized|forbidden|401|403|not configured/.test(text)) {
+    return `${modelLabel} could not be reached because of a server key problem. Pick another model from the list.`;
+  }
+  return `${modelLabel} did not return an answer. Try again, or pick another model from the list.`;
+};
+
+// The edge function returns {error: "..."} with a non-2xx status; pull that text out of the error.
+const readInvokeError = async (error: any): Promise<string> => {
+  try {
+    const response = error?.context;
+    if (response && typeof response.clone === 'function') {
+      const payload = await response.clone().json();
+      if (payload?.error) return String(payload.error);
+    }
+  } catch {
+    // fall through to the generic message
+  }
+  return String(error?.message || '');
+};
 
 const INITIAL_DOCS: ProfessorDoc[] = [
   {
@@ -207,7 +243,11 @@ export default function App() {
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(OPEN_MATH_ID);
   const [selectedModelId, setSelectedModelId] = useState<string>(
-    () => localStorage.getItem('mathmate_model') || AI_MODELS[0].id
+    () => {
+      const saved = localStorage.getItem('mathmate_model');
+      const usable = saved && saved !== 'gemini-flash' && AI_MODELS.some((m) => m.id === saved);
+      return usable ? (saved as string) : DEFAULT_MODEL_ID;
+    }
   );
   const [questionInput, setQuestionInput] = useState<string>('');
   const [uploadedImageBase64, setUploadedImageBase64] = useState<string | null>(null);
@@ -375,7 +415,8 @@ export default function App() {
 
     const matchedDocs = isOpenMath ? [] : retrieveRelevantDocs(activeCourse.id, questionInput);
     // Uploaded images are read by Gemini (vision); the other models are text-only.
-    const solveModel = uploadedImageBase64 && activeModel.provider === 'openrouter' ? AI_MODELS[0] : activeModel;
+    const solveModel =
+      uploadedImageBase64 && activeModel.provider === 'openrouter' ? GEMINI_VISION_MODEL : activeModel;
 
     try {
       if (isSupabaseConfigured && supabase) {
@@ -442,7 +483,8 @@ export default function App() {
         ]);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Error communicating with AI Math Solver backend.');
+      const detail = await readInvokeError(err);
+      setErrorMsg(describeModelError(detail, solveModel.label));
     } finally {
       setIsSolving(false);
     }
@@ -483,9 +525,10 @@ export default function App() {
         ]);
       }
     } catch (err: any) {
+      const detail = await readInvokeError(err);
       setFollowUpThread((prev) => [
         ...prev,
-        { role: 'tutor', text: `Error: ${err?.message || 'Could not process follow-up.'}` },
+        { role: 'tutor', text: describeModelError(detail, activeModel.label) },
       ]);
     } finally {
       setIsFollowingUp(false);
