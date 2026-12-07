@@ -27,7 +27,7 @@ import {
   LogOut,
   Users,
 } from 'lucide-react';
-import { supabase, isSupabaseConfigured, invokeSolve } from './lib/supabase';
+import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { splitProblems } from './lib/splitProblems';
 import AdminUsers from './AdminUsers';
 import KnowledgeBase from './KnowledgeBase';
@@ -499,7 +499,13 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
         );
       } else {
         const detail = await readInvokeError(err);
-        setErrorMsg(describeModelError(detail));
+        if (detail === SESSION_EXPIRED_MESSAGE) {
+          // Send them to the sign-in screen once instead of leaving a page that keeps failing.
+          setErrorMsg(SESSION_EXPIRED_MESSAGE);
+          onSignOut?.();
+        } else {
+          setErrorMsg(describeModelError(detail));
+        }
       }
     } finally {
       if (solveTimerRef.current) {
@@ -599,7 +605,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
       const detail = await readInvokeError(err);
       setFollowUpThread((prev) => [
         ...prev,
-        { role: 'tutor', text: describeModelError(detail) },
+        { role: 'tutor', text: detail === SESSION_EXPIRED_MESSAGE ? detail : describeModelError(detail) },
       ]);
     } finally {
       setIsFollowingUp(false);

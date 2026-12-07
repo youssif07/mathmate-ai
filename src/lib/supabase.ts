@@ -5,6 +5,9 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
+// One sentence the app shows when the session cannot be recovered.
+export const SESSION_EXPIRED_MESSAGE = 'Your session expired. Please sign in again.';
+
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;
@@ -36,14 +39,26 @@ export const invokeSolve = async (body: unknown): Promise<any> => {
       body: JSON.stringify(body),
     });
 
+  const endSession = async (): Promise<never> => {
+    // One clean end: drop the dead session so the app returns to the sign-in screen once.
+    try {
+      await supabase!.auth.signOut();
+    } catch {
+      // signing out of an already-dead session is fine
+    }
+    throw new Error(SESSION_EXPIRED_MESSAGE);
+  };
+
   let token = await tokenFor(false);
-  if (!token) throw new Error('Sign in to solve problems.');
+  if (!token) await endSession();
   let res = await call(token);
   if (res.status === 401) {
     // The stored session can lapse while the page stays open: refresh it once and retry.
-    token = await tokenFor(true);
-    if (!token) throw new Error('Your session expired. Sign in again.');
+    const refreshed = await tokenFor(true);
+    if (!refreshed) await endSession();
+    token = refreshed;
     res = await call(token);
+    if (res.status === 401) await endSession();
   }
   let payload: any = null;
   try {
