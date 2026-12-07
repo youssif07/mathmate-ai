@@ -26,11 +26,13 @@ import {
   LayoutDashboard,
   LogOut,
   Users,
+  Activity,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { splitProblems } from './lib/splitProblems';
 import AdminUsers from './AdminUsers';
 import KnowledgeBase from './KnowledgeBase';
+import ModelStatus from './ModelStatus';
 
 // Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
@@ -211,9 +213,10 @@ function MathText({ text }: { text: string }) {
 
 export default function App({ userEmail = '', onSignOut, role = 'student' }: { userEmail?: string; onSignOut?: () => void; role?: string } = {}) {
   const isStaff = role === 'professor' || role === 'admin';
+  const isAdmin = role === 'admin';
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const [darkMode, setDarkMode] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users'>('solver');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'models'>('solver');
 
   const [courses, setCourses] = useState<Course[]>(() => {
     const saved = localStorage.getItem('mathmate_courses');
@@ -712,8 +715,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
               { id: 'users', icon: Users, labelEn: 'Users', labelAr: 'المستخدمون' },
+              { id: 'models', icon: Activity, labelEn: 'Model Status', labelAr: 'حالة الموديلات' },
             ]
-              .filter((item) => (item.id !== 'admin' && item.id !== 'users') || isStaff)
+              .filter((item) =>
+                item.id === 'models' ? isAdmin : (item.id !== 'admin' && item.id !== 'users') || isStaff
+              )
               .map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -1310,6 +1316,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         )}
 
         {activeTab === 'users' && isStaff && <AdminUsers role={role} />}
+
+        {activeTab === 'models' && isAdmin && <ModelStatus />}
 
         {/* PROTECTED ADMIN DASHBOARD */}
         {activeTab === 'admin' && isStaff && (
