@@ -24,9 +24,29 @@ type GeminiQuota = {
 type Upstream = {
   checked_at: string;
   limits: { gemini_per_model_per_day: number; openrouter_per_day: number };
-  gemini: { models: GeminiQuota[]; all_out: boolean };
+  resets: { gemini: string; openrouter: string };
+  costs: { open_math_tokens: number; course_tokens: number };
+  gemini: { models: GeminiQuota[]; all_out: boolean; requests_left: number };
   openrouter: { used_today: number; remaining: number; exhausted_until: string | null; out: boolean };
-  freellmapi: { reachable: boolean; reason: string | null; detail: string; latency_ms: number | null };
+  freellmapi: {
+    reachable: boolean;
+    reason: string | null;
+    detail: string;
+    latency_ms: number | null;
+    tokens_used_this_month: number | null;
+    assumed_monthly_tokens: number;
+    tokens_left: number | null;
+    solves_left_open_math: number | null;
+    solves_left_course: number | null;
+  };
+  horde: { metered: boolean; note: string };
+  remaining: {
+    today_text_solves: number;
+    today_image_solves: number;
+    today_course_solves: number;
+    router_open_math_solves: number | null;
+    router_course_solves: number | null;
+  };
   upstream_exhausted: boolean;
 };
 
@@ -47,6 +67,8 @@ const clock = (iso: string | null): string => {
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
+
+const n = (v: number | null | undefined): string => (typeof v === 'number' ? v.toLocaleString() : '—');
 
 const dotClass = (status: ModelRow['status']) =>
   status === 'ok' ? 'bg-emerald-500' : status === 'fail' ? 'bg-rose-500' : 'bg-amber-400';
@@ -80,7 +102,23 @@ export default function ModelStatus() {
 
   const working = rows.filter((r) => r.status === 'ok').length;
   const failing = rows.filter((r) => r.status === 'fail').length;
-  const tunnelDown = upstream ? !upstream.freellmapi.reachable : rows.some((r) => r.provider === 'freellmapi' && r.status === 'fail');
+  const tunnelDown = upstream
+    ? !upstream.freellmapi.reachable
+    : rows.some((r) => r.provider === 'freellmapi' && r.status === 'fail');
+
+  const stat = (label: string, value: string, sub?: string, tone?: 'good' | 'bad') => (
+    <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+      <div className="text-[11px] uppercase tracking-wide text-slate-500">{label}</div>
+      <div
+        className={`text-2xl font-bold ${
+          tone === 'bad' ? 'text-rose-600' : tone === 'good' ? 'text-emerald-600' : 'text-slate-900 dark:text-slate-100'
+        }`}
+      >
+        {value}
+      </div>
+      {sub && <div className="text-[11px] text-slate-500 mt-0.5">{sub}</div>}
+    </div>
+  );
 
   return (
     <div className="space-y-5">
@@ -98,28 +136,41 @@ export default function ModelStatus() {
         </button>
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
-        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] uppercase tracking-wide text-slate-500">Working</div>
-          <div className="text-2xl font-bold text-emerald-600">{working}</div>
-        </div>
-        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] uppercase tracking-wide text-slate-500">Failing</div>
-          <div className="text-2xl font-bold text-rose-600">{failing}</div>
-        </div>
-        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] uppercase tracking-wide text-slate-500">Last check</div>
-          <div className="text-sm font-semibold pt-1 text-slate-700 dark:text-slate-200">
-            {rows.length ? ago(rows[0].checkedAt) : 'not checked yet'}
-          </div>
-        </div>
-      </div>
-
       {upstream && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+        <>
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold">Free limits left today</h3>
-            <span className="text-[11px] text-slate-500">checked {ago(upstream.checked_at)}</span>
+            <h3 className="text-sm font-bold">Remaining today</h3>
+            <span className="text-[11px] text-slate-500">counted {ago(upstream.checked_at)}</span>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {stat(
+              'Text solves',
+              n(upstream.remaining.today_text_solves),
+              `Google + OpenRouter, resets ${upstream.resets.gemini}`
+            )}
+            {stat(
+              'Image solves',
+              n(upstream.remaining.today_image_solves),
+              'Gemini only, shares the same Google requests'
+            )}
+            {stat(
+              'PDF / course solves',
+              n(upstream.remaining.today_course_solves),
+              `same Google requests; on the router one costs ${n(upstream.costs.course_tokens)} tokens`
+            )}
+            {stat(
+              'Router budget',
+              upstream.freellmapi.solves_left_open_math === null
+                ? '—'
+                : n(upstream.freellmapi.solves_left_open_math),
+              upstream.freellmapi.tokens_left === null
+                ? 'router counter unavailable'
+                : `${n(upstream.freellmapi.tokens_left)} tokens left this month, ${n(
+                    upstream.freellmapi.solves_left_course
+                  )} course solves`,
+              upstream.freellmapi.solves_left_open_math === 0 ? 'bad' : 'good'
+            )}
           </div>
 
           {upstream.upstream_exhausted && (
@@ -127,68 +178,94 @@ export default function ModelStatus() {
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 Gemini and OpenRouter are both out for today. New solves depend on FreeLLMAPI and AI Horde only.
-                {!upstream.freellmapi.reachable && ' Start the FreeLLMAPI window now, or solves will be slow and may fail.'}
+                {!upstream.freellmapi.reachable &&
+                  ' Start the FreeLLMAPI window now, or solves will be slow and may fail.'}
               </span>
             </div>
           )}
 
-          <div className="grid gap-2 md:grid-cols-2">
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">Gemini</div>
-              <ul className="space-y-1">
-                {upstream.gemini.models.map((g) => (
-                  <li key={g.model} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">{g.model}</span>
-                    {g.out ? (
-                      <span className="text-rose-600 dark:text-rose-400 font-semibold">
-                        out{g.exhausted_until ? ` until ${clock(g.exhausted_until)}` : ''}
-                      </span>
-                    ) : (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                        {g.remaining}/{upstream.limits.gemini_per_model_per_day} left
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold">By source</h3>
+              <span className="text-[11px] text-slate-500">checked {ago(upstream.checked_at)}</span>
             </div>
 
-            <div className="space-y-2">
+            <div className="grid gap-2 md:grid-cols-2">
               <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">OpenRouter</div>
-                {upstream.openrouter.out ? (
-                  <div className="text-xs text-rose-600 dark:text-rose-400 font-semibold">
-                    out{upstream.openrouter.exhausted_until ? ` until ${clock(upstream.openrouter.exhausted_until)}` : ''}
-                  </div>
-                ) : (
-                  <div className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
-                    {upstream.openrouter.remaining}/{upstream.limits.openrouter_per_day} left
-                  </div>
-                )}
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[11px] uppercase tracking-wide text-slate-500">Google (Gemini)</span>
+                  <span className="text-[11px] text-slate-500">resets {upstream.resets.gemini}</span>
+                </div>
+                <ul className="space-y-1">
+                  {upstream.gemini.models.map((g) => (
+                    <li key={g.model} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">{g.model}</span>
+                      {g.out ? (
+                        <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                          out{g.exhausted_until ? ` until ${clock(g.exhausted_until)}` : ''}
+                        </span>
+                      ) : (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                          {g.remaining}/{upstream.limits.gemini_per_model_per_day} left
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
               </div>
 
-              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">FreeLLMAPI router</div>
-                {upstream.freellmapi.reachable ? (
-                  <div className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
-                    reachable{upstream.freellmapi.latency_ms !== null ? ` (${upstream.freellmapi.latency_ms} ms)` : ''}
+              <div className="space-y-2">
+                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[11px] uppercase tracking-wide text-slate-500">OpenRouter</span>
+                    <span className="text-[11px] text-slate-500">resets {upstream.resets.openrouter}</span>
                   </div>
-                ) : (
-                  <div className="text-xs text-rose-600 dark:text-rose-400 font-semibold">
-                    {upstream.freellmapi.reason === 'tunnel_down'
-                      ? 'tunnel down'
-                      : upstream.freellmapi.reason === 'app_down'
-                        ? 'app not running'
-                        : upstream.freellmapi.reason === 'auth'
-                          ? 'key rejected'
-                          : 'unreachable'}
-                    <div className="font-normal text-slate-500 dark:text-slate-400 mt-0.5">{upstream.freellmapi.detail}</div>
-                  </div>
-                )}
+                  {upstream.openrouter.out ? (
+                    <div className="text-xs text-rose-600 dark:text-rose-400 font-semibold">
+                      out{upstream.openrouter.exhausted_until ? ` until ${clock(upstream.openrouter.exhausted_until)}` : ''}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
+                      {upstream.openrouter.remaining}/{upstream.limits.openrouter_per_day} left
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">FreeLLMAPI router</div>
+                  {upstream.freellmapi.reachable ? (
+                    <div className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
+                      reachable{upstream.freellmapi.latency_ms !== null ? ` (${upstream.freellmapi.latency_ms} ms)` : ''}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-rose-600 dark:text-rose-400 font-semibold">
+                      {upstream.freellmapi.reason === 'tunnel_down'
+                        ? 'tunnel down'
+                        : upstream.freellmapi.reason === 'app_down'
+                          ? 'app not running'
+                          : upstream.freellmapi.reason === 'auth'
+                            ? 'key rejected'
+                            : 'unreachable'}
+                    </div>
+                  )}
+                  <div className="text-[11px] text-slate-500 mt-0.5">{upstream.freellmapi.detail}</div>
+                  {upstream.freellmapi.tokens_used_this_month !== null && (
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      {n(upstream.freellmapi.tokens_used_this_month)} of{' '}
+                      {n(upstream.freellmapi.assumed_monthly_tokens)} tokens used this month
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">AI Horde</div>
+                  <div className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">unmetered</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{upstream.horde.note}</div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        </>
       )}
 
       {tunnelDown && (
@@ -206,6 +283,13 @@ export default function ModelStatus() {
           {err}
         </div>
       )}
+
+      <div className="flex items-center gap-3">
+        <h3 className="text-sm font-bold">Models</h3>
+        <span className="text-[11px] text-slate-500">
+          {working} working, {failing} failing, {rows.length} listed
+        </span>
+      </div>
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
         <table className="w-full text-xs">
@@ -261,8 +345,10 @@ export default function ModelStatus() {
         window so opening the panel does not spend quota: 10 minutes for the router and the Horde, 15 for OpenRouter,
         1 hour for Gemini (each Gemini probe costs one of its 20 daily requests). "Check now" forces a fresh probe on
         every row. A model the solver has parked after a real failure reads red with the provider's own message, and
-        that row is not re-probed until its cooldown ends. The counters count this app's own requests today; other
-        tools using the same keys are not visible here.
+        that row is not re-probed until its cooldown ends. The solve counters count this app's own requests today;
+        other tools using the same keys are not visible here. The router budget uses{' '}
+        {n(upstream?.costs.open_math_tokens ?? 1250)} tokens per open-math solve and{' '}
+        {n(upstream?.costs.course_tokens ?? 3370)} per course solve, both measured, against the 135M monthly figure.
       </p>
     </div>
   );
