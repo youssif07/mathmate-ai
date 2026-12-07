@@ -617,6 +617,34 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
     loadHistory();
   }, [userEmail, loadHistory]);
 
+  // Promo codes: a code adds problems on top of the allowance. The redemption happens on the
+  // server, in one transaction, so a code's last use cannot be claimed twice.
+  const [promoCode, setPromoCode] = useState('');
+  const [promoNote, setPromoNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [promoBusy, setPromoBusy] = useState(false);
+  const applyPromo = async () => {
+    const code = promoCode.trim();
+    if (!code || !supabase) return;
+    setPromoBusy(true);
+    setPromoNote(null);
+    const { data, error } = await supabase.rpc('redeem_promo', { p_code: code });
+    if (error) {
+      setPromoNote({ ok: false, text: lang === 'ar' ? 'الكود غير صحيح.' : 'That code is not valid.' });
+    } else {
+      const added = typeof data === 'number' ? data : Number(data) || 0;
+      setPromoNote({
+        ok: true,
+        text:
+          lang === 'ar'
+            ? `تمت إضافة ${added} مسألة لحسابك.`
+            : `Added ${added} problems to your account.`,
+      });
+      setPromoCode('');
+      loadAllowance();
+    }
+    setPromoBusy(false);
+  };
+
   const loadAllowance = useCallback(() => {
     if (!isSupabaseConfigured || !supabase) return;
     invokeSolve({ mode: 'usage' })
@@ -982,6 +1010,32 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {activeTab === 'solver' && (
           <div className="space-y-6">
             <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 no-print">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    {lang === 'ar' ? 'برومو كود' : 'Promo code'}
+                  </span>
+                  <input
+                    value={promoCode}
+                    onChange={(e) => setPromoCode(e.target.value)}
+                    placeholder={lang === 'ar' ? 'اكتب الكود هنا' : 'Enter a code'}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-44"
+                  />
+                  <button
+                    onClick={() => void applyPromo()}
+                    disabled={promoBusy || !promoCode.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50"
+                  >
+                    {promoBusy ? (lang === 'ar' ? 'جارٍ...' : 'Applying...') : lang === 'ar' ? 'تطبيق' : 'Apply'}
+                  </button>
+                  {promoNote && (
+                    <span className={`text-xs font-semibold ${promoNote.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {promoNote.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+
               {allowance && (() => {
                 const unlimited = allowance.limit < 0;
                 const left = Math.max(0, allowance.remaining);

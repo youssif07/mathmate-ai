@@ -10,7 +10,9 @@ type Row = {
   solves_today: number;
   tier_limit: number;
   override_limit: number | null;
+  bonus: number;
   effective_limit: number;
+  remaining: number;
   joined: string;
   last_active: string | null;
 };
@@ -285,6 +287,7 @@ export default function AdminUsers({ role }: { role: string }) {
                   <th className="text-left px-3 py-2 font-semibold">Tier</th>
                   <th className="text-left px-3 py-2 font-semibold">Used today</th>
                   <th className="text-left px-3 py-2 font-semibold">Daily limit</th>
+                  <th className="text-left px-3 py-2 font-semibold">Remaining</th>
                   <th className="text-left px-3 py-2 font-semibold">Joined</th>
                   <th className="text-left px-3 py-2 font-semibold">Last active</th>
                   <th className="text-left px-3 py-2 font-semibold">Status</th>
@@ -302,6 +305,12 @@ export default function AdminUsers({ role }: { role: string }) {
                       {limitLabel(r)}
                       {r.override_limit !== null && (
                         <span className="ml-1 text-[10px] text-indigo-600 font-semibold">override</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-200">
+                      {r.effective_limit < 0 ? 'Unlimited' : `${Math.max(0, r.remaining)} left`}
+                      {r.bonus > 0 && (
+                        <span className="ml-1 text-[10px] text-emerald-600 font-semibold">+{r.bonus} promo</span>
                       )}
                     </td>
                     <td className="px-3 py-2">{fmtDate(r.joined)}</td>

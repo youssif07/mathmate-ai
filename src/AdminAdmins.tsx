@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, ShieldCheck, UserPlus, Trash2, History } from 'lucide-react';
+import { RefreshCw, ShieldCheck, UserPlus, Trash2, History, Ticket } from 'lucide-react';
 import { supabase } from './lib/supabase';
 
 type AdminRow = {
@@ -14,6 +14,17 @@ type AdminRow = {
   can_appoint_admin: boolean;
   last_active: string | null;
   perms_updated: string | null;
+};
+
+type PromoRow = {
+  code: string;
+  problems: number;
+  hours: number;
+  max_accounts: number;
+  used_count: number;
+  expires_at: string;
+  created_at: string;
+  live: boolean;
 };
 
 type Candidate = { user_id: string; email: string; role: string };
@@ -76,6 +87,8 @@ export default function AdminAdmins() {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [pick, setPick] = useState('');
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [promos, setPromos] = useState<PromoRow[]>([]);
+  const [promoForm, setPromoForm] = useState({ code: '', problems: '10', hours: '24', accounts: '1' });
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -91,6 +104,9 @@ export default function AdminAdmins() {
     const h = await supabase.rpc('owner_admin_audit', { max_rows: 100 });
     if (h.error) setErr(h.error.message);
     else setAudit((h.data || []) as AuditRow[]);
+    const pr = await supabase.rpc('owner_promos');
+    if (pr.error) setErr(pr.error.message);
+    else setPromos((pr.data || []) as PromoRow[]);
     const u = await supabase.rpc('admin_user_overview');
     if (!u.error) {
       const rows = (u.data || []) as { user_id: string; email: string; role: string }[];
@@ -148,6 +164,27 @@ export default function AdminAdmins() {
       () => supabase!.rpc('admin_set_limit', { target_user: r.user_id, new_limit: value }),
       value < 0 ? `${r.email} now has unlimited solves a day.` : `${r.email} is limited to ${value} solves a day.`
     );
+  };
+
+  const createPromo = () => {
+    const code = promoForm.code.trim().toUpperCase();
+    const problems = Number(promoForm.problems);
+    const hours = Number(promoForm.hours);
+    const accounts = Number(promoForm.accounts);
+    if (!code) {
+      setErr('Give the code a name.');
+      return;
+    }
+    if (!Number.isFinite(problems) || problems <= 0 || !Number.isFinite(hours) || hours <= 0 || !Number.isFinite(accounts) || accounts <= 0) {
+      setErr('Problems, hours and accounts all need to be numbers above zero.');
+      return;
+    }
+    void run(
+      'promo:create',
+      () => supabase!.rpc('owner_create_promo', { p_code: code, p_problems: problems, p_hours: hours, p_max_accounts: accounts }),
+      `Code ${code} is live: ${problems} problems, valid for ${hours} hours, for ${accounts} account(s).`
+    );
+    setPromoForm({ code: '', problems: '10', hours: '24', accounts: '1' });
   };
 
   const appoint = () => {
@@ -303,6 +340,97 @@ export default function AdminAdmins() {
           >
             Make admin
           </button>
+        </div>
+      </div>
+
+      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
+        <div className="flex items-center gap-2 font-semibold text-sm">
+          <Ticket className="w-4 h-4 text-indigo-600" /> Promo codes
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          A code adds its problems on top of the normal allowance, with no ceiling, and only that account can use it
+          once. It stops working when its hours run out or when the account limit is reached.
+        </p>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="text-[11px] text-slate-500 dark:text-slate-400">
+            Code
+            <input
+              value={promoForm.code}
+              onChange={(e) => setPromoForm({ ...promoForm, code: e.target.value.toUpperCase() })}
+              placeholder="MATH2026"
+              className="block mt-0.5 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-36 uppercase"
+            />
+          </label>
+          <label className="text-[11px] text-slate-500 dark:text-slate-400">
+            Problems
+            <input
+              value={promoForm.problems}
+              onChange={(e) => setPromoForm({ ...promoForm, problems: e.target.value })}
+              className="block mt-0.5 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-20"
+            />
+          </label>
+          <label className="text-[11px] text-slate-500 dark:text-slate-400">
+            Hours
+            <input
+              value={promoForm.hours}
+              onChange={(e) => setPromoForm({ ...promoForm, hours: e.target.value })}
+              className="block mt-0.5 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-20"
+            />
+          </label>
+          <label className="text-[11px] text-slate-500 dark:text-slate-400">
+            Accounts
+            <input
+              value={promoForm.accounts}
+              onChange={(e) => setPromoForm({ ...promoForm, accounts: e.target.value })}
+              className="block mt-0.5 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-20"
+            />
+          </label>
+          <button
+            onClick={createPromo}
+            disabled={busy === 'promo:create'}
+            className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50"
+          >
+            Create code
+          </button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="text-slate-500">
+              <tr>
+                <th className="text-left py-1.5 font-semibold">Code</th>
+                <th className="text-right py-1.5 font-semibold">Problems</th>
+                <th className="text-right py-1.5 font-semibold">Hours</th>
+                <th className="text-right py-1.5 font-semibold">Used</th>
+                <th className="text-left py-1.5 font-semibold pl-4">Expires</th>
+                <th className="text-left py-1.5 font-semibold pl-4">State</th>
+              </tr>
+            </thead>
+            <tbody>
+              {promos.map((c) => (
+                <tr key={c.code} className="border-t border-slate-100 dark:border-slate-800">
+                  <td className="py-1.5 font-semibold text-slate-800 dark:text-slate-200">{c.code}</td>
+                  <td className="py-1.5 text-right">{c.problems}</td>
+                  <td className="py-1.5 text-right">{c.hours}</td>
+                  <td className="py-1.5 text-right">
+                    {c.used_count} of {c.max_accounts}
+                  </td>
+                  <td className="py-1.5 pl-4 text-slate-500 dark:text-slate-400">{fmtWhen(c.expires_at)}</td>
+                  <td className="py-1.5 pl-4">
+                    <span className={c.live ? 'text-emerald-600 font-semibold' : 'text-slate-400'}>
+                      {c.live ? 'live' : 'spent or expired'}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+              {promos.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-4 text-center text-slate-500 dark:text-slate-400">
+                    No codes yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
