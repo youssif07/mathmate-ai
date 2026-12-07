@@ -34,6 +34,7 @@ import AdminUsers from './AdminUsers';
 import AdminAdmins from './AdminAdmins';
 import PromoCodes from './PromoCodes';
 import KnowledgeBase from './KnowledgeBase';
+import CourseFiles from './CourseFiles';
 import ModelStatus from './ModelStatus';
 
 // Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
@@ -1530,6 +1531,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     >
                       Solve in {course.name}
                     </button>
+                    <CourseFiles courseId={course.id} />
                   </div>
                 );
               })}
