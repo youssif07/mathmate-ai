@@ -30,6 +30,7 @@ import {
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { splitProblems } from './lib/splitProblems';
 import AdminUsers from './AdminUsers';
+import AdminAdmins from './AdminAdmins';
 import KnowledgeBase from './KnowledgeBase';
 import ModelStatus from './ModelStatus';
 
@@ -287,7 +288,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   const canProfessorKB = String(role || '').toLowerCase() === 'professor' || isOwner;
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const [darkMode, setDarkMode] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'models'>('solver');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'admins' | 'models'>('solver');
 
   const [courses, setCourses] = useState<Course[]>(() => {
     const saved = localStorage.getItem('mathmate_courses');
@@ -816,10 +817,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
               { id: 'users', icon: Users, labelEn: 'Users', labelAr: 'المستخدمون' },
+              { id: 'admins', icon: ShieldCheck, labelEn: 'Admins', labelAr: 'المشرفون' },
               { id: 'models', icon: Activity, labelEn: 'Model Status', labelAr: 'حالة الموديلات' },
             ]
               .filter((item) =>
-                item.id === 'models'
+                item.id === 'models' || item.id === 'admins'
                   ? isOwner
                   : item.id === 'users'
                     ? isAdmin
@@ -1466,6 +1468,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         )}
 
         {activeTab === 'users' && isAdmin && <AdminUsers role={role} />}
+        {activeTab === 'admins' && isOwner && <AdminAdmins />}
 
         {activeTab === 'models' && isOwner && <ModelStatus />}
 
