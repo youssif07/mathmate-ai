@@ -316,6 +316,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(OPEN_MATH_ID);
   const [questionInput, setQuestionInput] = useState<string>('');
+  // The operation chips pick what the solver must DO, and it travels to the server as its own
+  // field. Without it the buttons only pasted LaTeX and the model guessed the operation.
+  const [operation, setOperation] = useState<string>('auto');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isSolving, setIsSolving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -513,6 +516,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
             question: question,
             references: matchedDocs,
             language: lang,
+            operation: operation === 'auto' ? null : operation,
         });
         const timedOut = new Promise<never>((_, reject) => {
           solveTimerRef.current = setTimeout(
@@ -834,10 +838,6 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
     setNewCourseCode('');
   };
 
-  const insertSymbol = (latex: string) => {
-    setQuestionInput((prev) => `${prev}${prev ? ' ' : ''}${latex}`);
-  };
-
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Sidebar Navigation */}
@@ -1156,25 +1156,44 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               )}
 
 
-              {/* Quick LaTeX Toolbar */}
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { label: '∫ Integral', tex: '$\\int_{a}^{b} f(x)\\,dx$' },
-                  { label: 'dy/dx', tex: '$\\frac{dy}{dx}$' },
-                  { label: "y'' + by' + cy", tex: "$y'' + 2y' - 3y = 10\\cos(3x)$" },
-                  { label: 'Matrix 2×2', tex: '$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$' },
-                  { label: 'lim x→∞', tex: '$\\lim_{x \\to \\infty}$' },
-                  { label: '∑ Series', tex: '$\\sum_{n=1}^{\\infty} a_n$' },
-                ].map((btn) => (
-                  <button
-                    key={btn.label}
-                    type="button"
-                    onClick={() => insertSymbol(btn.tex)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 text-xs font-mono transition"
-                  >
-                    {btn.label}
-                  </button>
-                ))}
+              {/* What the solver must do. Sent to the server as its own field, so the model is told
+                  the operation instead of guessing it from the wording. */}
+              <div className="space-y-1.5">
+                <span className="text-xs font-semibold text-slate-500">
+                  {lang === 'ar' ? 'العملية المطلوبة' : 'What should the solver do?'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { value: 'auto', label: lang === 'ar' ? 'تلقائي' : 'Auto' },
+                    { value: 'derivative', label: 'dy/dx' },
+                    { value: 'integral', label: lang === 'ar' ? '∫ تكامل' : '∫ Integral' },
+                    { value: 'ode', label: "y'' + by' + cy" },
+                    { value: 'matrix', label: lang === 'ar' ? 'مصفوفة 2×2' : 'Matrix 2×2' },
+                    { value: 'limit', label: 'lim x→∞' },
+                    { value: 'series', label: lang === 'ar' ? '∑ متسلسلة' : '∑ Series' },
+                  ].map((chip) => (
+                    <button
+                      key={chip.value}
+                      type="button"
+                      onClick={() => setOperation(chip.value)}
+                      aria-pressed={operation === chip.value}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-mono transition border ${
+                        operation === chip.value
+                          ? 'bg-indigo-600 text-white border-indigo-600 font-semibold'
+                          : 'bg-slate-100 dark:bg-slate-800 border-transparent hover:bg-indigo-100 dark:hover:bg-indigo-900/40'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+                {operation !== 'auto' && (
+                  <p className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                    {lang === 'ar'
+                      ? 'سيقوم الحل بهذه العملية فقط، مهما كانت صياغة السؤال.'
+                      : 'The solver will do exactly this operation, whatever the wording says.'}
+                  </p>
+                )}
               </div>
 
               <textarea
