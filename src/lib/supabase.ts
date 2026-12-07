@@ -40,7 +40,13 @@ export const invokeSolve = async (body: unknown): Promise<any> => {
     });
 
   const endSession = async (): Promise<never> => {
-    // One clean end: drop the dead session so the app returns to the sign-in screen once.
+    // One clean end: drop the dead session so the app returns to the sign-in screen once,
+    // with a single sentence explaining why.
+    try {
+      sessionStorage.setItem('mathmate_auth_notice', SESSION_EXPIRED_MESSAGE);
+    } catch {
+      // storage can be unavailable; the sign-in screen still shows
+    }
     try {
       await supabase!.auth.signOut();
     } catch {

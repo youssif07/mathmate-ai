@@ -30,6 +30,15 @@ export default function AuthGate({ children }: AuthGateProps) {
       setSession(data.session);
       setChecking(false);
     });
+    try {
+      const flagged = sessionStorage.getItem('mathmate_auth_notice');
+      if (flagged) {
+        setNotice(flagged);
+        sessionStorage.removeItem('mathmate_auth_notice');
+      }
+    } catch {
+      // storage can be unavailable
+    }
     const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
     return () => sub.subscription.unsubscribe();
   }, []);
