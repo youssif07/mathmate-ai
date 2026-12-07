@@ -1686,13 +1686,13 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <h4 className="text-xs font-bold uppercase text-indigo-600 mb-1.5">1. Given</h4>
+                    <h4 className="text-xs font-bold uppercase text-indigo-600 mb-1.5">{lang === 'ar' ? '١. المعطى' : '1. Given'}</h4>
                     <div className="text-sm">
                       <MathText text={currentSolution.given} />
                     </div>
                   </div>
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <h4 className="text-xs font-bold uppercase text-indigo-600 mb-1.5">2. Required</h4>
+                    <h4 className="text-xs font-bold uppercase text-indigo-600 mb-1.5">{lang === 'ar' ? '٢. المطلوب' : '2. Required'}</h4>
                     <div className="text-sm">
                       <MathText text={currentSolution.required} />
                     </div>
@@ -1701,7 +1701,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
                 <div className="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900">
                   <h4 className="text-xs font-bold uppercase text-indigo-700 dark:text-indigo-300 mb-1.5">
-                    3. Relevant Formula & Professor Convention
+                    {lang === 'ar' ? '٣. الصيغة المستخدمة وأسلوب الأستاذ' : '3. Relevant Formula & Professor Convention'}
                   </h4>
                   <div className="text-sm">
                     <MathText text={currentSolution.relevantFormula} />
@@ -1709,7 +1709,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 </div>
 
                 <div>
-                  <h4 className="text-xs font-bold uppercase text-indigo-600 mb-3">4. Step-by-Step Solution</h4>
+                  <h4 className="text-xs font-bold uppercase text-indigo-600 mb-3">{lang === 'ar' ? '٤. الحل خطوة بخطوة' : '4. Step-by-Step Solution'}</h4>
                   <ol className="space-y-3">
                     {currentSolution.stepByStep.map((step, i) => (
                       <li
@@ -1729,7 +1729,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
                 <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border-2 border-emerald-500/60">
                   <h4 className="text-xs font-bold uppercase text-emerald-700 dark:text-emerald-300 mb-1">
-                    5. Final Answer
+                    {lang === 'ar' ? '٥. الإجابة النهائية' : '5. Final Answer'}
                   </h4>
                   <div className="text-base font-semibold">
                     <MathText text={currentSolution.finalAnswer} />
@@ -1738,7 +1738,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
                 {currentSolution.additionalExplanation && (
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-600 dark:text-slate-300">
-                    <h4 className="text-xs font-bold uppercase text-slate-500 mb-1">6. Additional Explanation</h4>
+                    <h4 className="text-xs font-bold uppercase text-slate-500 mb-1">{lang === 'ar' ? '٦. شرح إضافي' : '6. Additional Explanation'}</h4>
                     <MathText text={currentSolution.additionalExplanation} />
                   </div>
                 )}
