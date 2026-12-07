@@ -94,48 +94,158 @@ const normalizeMathDelimiters = (value: any): any => {
   return value;
 };
 
-const callGemini = async (apiKey: string, model: string, parts: any[], jsonMode: boolean) => {
-  const res = await fetch(`${GEMINI_BASE}/${model}:generateContent?key=${apiKey}`, {
+const PROVIDER_TIMEOUT_MS = 45000;
+// Hard ceiling for the whole chain: no single dead provider can eat the visitor's whole wait.
+const CHAIN_BUDGET_MS = 60000;
+const MIN_ATTEMPT_MS = 6000;
+
+const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs = PROVIDER_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const callGemini = async (apiKey: string, model: string, parts: any[], jsonMode: boolean, timeoutMs: number = PROVIDER_TIMEOUT_MS) => {
+  const res = await fetchWithTimeout(`${GEMINI_BASE}/${model}:generateContent?key=${apiKey}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{ parts }],
-      ...(jsonMode ? { generationConfig: { responseMimeType: 'application/json' } } : {}),
+      ...(jsonMode
+        ? { generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 2048 } }
+        : {}),
     }),
-  });
+  }, timeoutMs);
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data?.error?.message || `Gemini request failed (${res.status}).`);
   }
+  if (data.candidates?.[0]?.finishReason === 'MAX_TOKENS') {
+    throw new Error('The answer was cut short before it finished (the model reached its length limit). Try again, or pick another model.');
+  }
   return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
 };
 
-const callOpenRouter = async (apiKey: string, model: string, prompt: string) => {
-  const res = await fetch(OPENROUTER_URL, {
+// Any OpenAI-compatible chat endpoint: base URL + bearer key + model id + output cap.
+const callOpenAiChat = async (opts: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  prompt: string;
+  maxTokens: number;
+  extraHeaders?: Record<string, string>;
+  timeoutMs?: number;
+}) => {
+  const url = `${opts.baseUrl.replace(/\/$/, '')}/chat/completions`;
+  const res = await fetchWithTimeout(url, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${opts.apiKey}`,
       'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://youssif07.github.io/mathmate-ai/',
-      'X-Title': 'MathMate AI',
+      ...(opts.extraHeaders || {}),
     },
     body: JSON.stringify({
-      model,
-      messages: [{ role: 'user', content: prompt }],
-      max_tokens: 4000,
+      model: opts.model,
+      messages: [{ role: 'user', content: opts.prompt }],
+      max_tokens: opts.maxTokens,
     }),
-  });
+  }, opts.timeoutMs ?? PROVIDER_TIMEOUT_MS);
   const data = await res.json();
   if (!res.ok || data?.error) {
-    throw new Error(data?.error?.message || `OpenRouter request failed (${res.status}).`);
+    throw new Error(data?.error?.message || `Request failed (${res.status}).`);
+  }
+  if (data.choices?.[0]?.finish_reason === 'length') {
+    throw new Error('The answer was cut short before it finished (the model reached its length limit). Try again, or pick another model.');
   }
   const content = data.choices?.[0]?.message?.content || '';
   if (!content.trim()) {
-    throw new Error(
-      `${model} returned an empty answer (it may have spent its whole budget on reasoning). Pick another model and try again.`
-    );
+    throw new Error(`${opts.model} returned an empty answer.`);
   }
   return content;
+};
+
+// Provider layer. Every entry is switched on by the presence of its key env var, so adding a key
+// turns it on without a code change. Base URLs can be overridden with <ID>_BASE_URL.
+type ProviderSpec = {
+  id: string;
+  label: string;
+  kind: 'openai' | 'gemini';
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  maxTokens: number;
+};
+
+const buildProviderChain = (preferredId: string, preferredModel: string, imageOnly: boolean): ProviderSpec[] => {
+  const env = (k: string) => Deno.env.get(k) || '';
+  const accountId = env('CLOUDFLARE_ACCOUNT_ID');
+  const all: ProviderSpec[] = [
+    {
+      id: 'openrouter',
+      label: 'OpenRouter',
+      kind: 'openai',
+      baseUrl: env('OPENROUTER_BASE_URL') || 'https://openrouter.ai/api/v1',
+      apiKey: env('OPENROUTER_API_KEY'),
+      model: env('OPENROUTER_MODEL') || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+      maxTokens: Number(env('OPENROUTER_MAX_TOKENS') || 8000),
+    },
+    {
+      id: 'groq',
+      label: 'Groq',
+      kind: 'openai',
+      baseUrl: env('GROQ_BASE_URL') || 'https://api.groq.com/openai/v1',
+      apiKey: env('GROQ_API_KEY'),
+      model: env('GROQ_MODEL') || 'llama-3.3-70b-versatile',
+      maxTokens: Number(env('GROQ_MAX_TOKENS') || 4000),
+    },
+    {
+      id: 'mistral',
+      label: 'Mistral',
+      kind: 'openai',
+      baseUrl: env('MISTRAL_BASE_URL') || 'https://api.mistral.ai/v1',
+      apiKey: env('MISTRAL_API_KEY'),
+      model: env('MISTRAL_MODEL') || 'mistral-small-latest',
+      maxTokens: Number(env('MISTRAL_MAX_TOKENS') || 4000),
+    },
+    {
+      id: 'cohere',
+      label: 'Cohere',
+      kind: 'openai',
+      baseUrl: env('COHERE_BASE_URL') || 'https://api.cohere.ai/compatibility/v1',
+      apiKey: env('COHERE_API_KEY'),
+      model: env('COHERE_MODEL') || 'command-r7b-12-2024',
+      maxTokens: Number(env('COHERE_MAX_TOKENS') || 4000),
+    },
+    {
+      id: 'cloudflare',
+      label: 'Cloudflare Workers AI',
+      kind: 'openai',
+      baseUrl: env('CLOUDFLARE_BASE_URL') ||
+        (accountId ? `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1` : ''),
+      apiKey: env('CLOUDFLARE_API_TOKEN'),
+      model: env('CLOUDFLARE_MODEL') || '@cf/meta/llama-3.1-8b-instruct',
+      maxTokens: Number(env('CLOUDFLARE_MAX_TOKENS') || 4000),
+    },
+    {
+      id: 'gemini',
+      label: 'Gemini',
+      kind: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      apiKey: env('GEMINI_API_KEY'),
+      model: env('GEMINI_MODEL') || 'gemini-3.5-flash',
+      maxTokens: 4096,
+    },
+  ].filter((p) => Boolean(p.apiKey) && Boolean(p.baseUrl));
+
+  const usable = imageOnly ? all.filter((p) => p.kind === 'gemini') : all;
+  const preferred = usable.find((p) => p.id === preferredId);
+  if (!preferred) return usable;
+  const chosen: ProviderSpec = { ...preferred, model: preferredModel || preferred.model };
+  return [chosen, ...usable.filter((p) => p.id !== preferred.id)];
 };
 
 Deno.serve(async (req) => {
@@ -145,7 +255,7 @@ Deno.serve(async (req) => {
 
   try {
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
-    const adminPasscode = Deno.env.get('ADMIN_PASSCODE') || 'prof2026';
+    const adminPasscode = Deno.env.get('ADMIN_PASSCODE');
     const supabaseUrl = Deno.env.get('SUPABASE_URL') || 'https://fdgdpntrusmownweofpo.supabase.co';
     const body = await req.json();
 
@@ -153,20 +263,76 @@ Deno.serve(async (req) => {
     const openRouterKey = Deno.env.get('OPENROUTER_API_KEY');
     const provider: 'gemini' | 'openrouter' = body.provider === 'openrouter' ? 'openrouter' : 'gemini';
     const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
+    // Open Math is not a course: no professor style, no retrieved documents, no course instructions.
+    const openMath = body.openMath === true || !body.course || body.course.id === 'open-math';
 
-    if (provider === 'openrouter') {
-      if (!openRouterKey) {
-        return jsonResponse({ error: 'OPENROUTER_API_KEY is not configured on the server.' }, 500);
+    const preferredId = provider === 'openrouter' ? 'openrouter' : 'gemini';
+
+    // Try the visitor's provider first, then the rest of the configured chain. Only a request that
+    // no provider could serve comes back as an error, and that error names the whole chain.
+    const runChain = async (
+      prompt: string,
+      parts: any[],
+      jsonMode: boolean,
+      preferredModelId: string,
+      imageOnly: boolean,
+    ) => {
+      const chain = buildProviderChain(preferredId, preferredModelId, imageOnly);
+      const attempts: { provider: string; error: string }[] = [];
+      const deadline = Date.now() + CHAIN_BUDGET_MS;
+      for (const spec of chain) {
+        const remaining = deadline - Date.now();
+        if (remaining < MIN_ATTEMPT_MS) {
+          attempts.push({ provider: spec.label, error: 'skipped: no time left in the chain budget' });
+          continue;
+        }
+        const attemptTimeout = Math.min(remaining, PROVIDER_TIMEOUT_MS);
+        try {
+          const text =
+            spec.kind === 'gemini'
+              ? await callGemini(spec.apiKey, spec.model, parts, jsonMode, attemptTimeout)
+              : await callOpenAiChat({
+                  timeoutMs: attemptTimeout,
+                  baseUrl: spec.baseUrl,
+                  apiKey: spec.apiKey,
+                  model: spec.model,
+                  prompt,
+                  maxTokens: spec.maxTokens,
+                  extraHeaders:
+                    spec.id === 'openrouter'
+                      ? { 'HTTP-Referer': 'https://youssif07.github.io/mathmate-ai/', 'X-Title': 'MathMate AI' }
+                      : undefined,
+                });
+          if (!text || !text.trim()) throw new Error('empty answer');
+          return { text, spec, attempts, configured: chain.length > 0 };
+        } catch (err) {
+          const rawMessage = err instanceof Error ? err.message : String(err);
+          const message = /abort/i.test(rawMessage) ? 'took too long to answer (timed out)' : rawMessage;
+          attempts.push({ provider: spec.label, error: message });
+          console.error(`solve-math: ${spec.id} failed: ${message}`);
+        }
       }
-      if (!requestedModel) {
-        return jsonResponse({ error: 'No OpenRouter model was selected.' }, 400);
-      }
-    } else if (!geminiApiKey) {
-      throw new Error('Missing GEMINI_API_KEY secret in Supabase Edge Function.');
-    }
+      return { text: '', spec: null, attempts, configured: chain.length > 0 };
+    };
+
+    const chainError = (attempts: { provider: string; error: string }[], configured: boolean) => {
+      const labels = attempts.map((a) => a.provider).join(', ');
+      return jsonResponse(
+        {
+          error: configured
+            ? `No provider could answer right now (${labels}). Try again in a minute.`
+            : 'No model provider is configured on the server.',
+          attempts,
+        },
+        502,
+      );
+    };
 
     // 1. Admin Document Indexing
     if (body.mode === 'index_document') {
+      if (!adminPasscode) {
+        return jsonResponse({ error: 'ADMIN_PASSCODE is not configured on the server.' }, 500);
+      }
       if (body.passcode !== adminPasscode) {
         return new Response(JSON.stringify({ error: 'Invalid admin passcode' }), {
           status: 401,
@@ -192,31 +358,52 @@ Deno.serve(async (req) => {
 
     // 2. Follow-up Q&A
     if (body.mode === 'followup') {
-      const prompt = `You are MathMate AI, a university math tutor for ${body.course.name}.
+      const prompt = openMath
+        ? `You are MathMate AI, a general mathematics tutor. No course or professor context applies.
+Original Question: ${body.originalQuestion}
+Previous Solution: ${JSON.stringify(body.currentSolution)}
+Student Follow-up Question: ${body.followUpQuestion}
+Respond clearly in ${body.language === 'ar' ? 'Arabic' : 'English'} using KaTeX ($...$ or $$...$$) for math.`
+        : `You are MathMate AI, a university math tutor for ${body.course.name}.
 Professor style rules: ${body.course.professorStyle}
 Original Question: ${body.originalQuestion}
 Previous Solution: ${JSON.stringify(body.currentSolution)}
 Student Follow-up Question: ${body.followUpQuestion}
 Respond clearly in ${body.language === 'ar' ? 'Arabic' : 'English'} using KaTeX ($...$ or $$...$$) for math.`;
 
-      const followUpModel =
-        provider === 'openrouter' ? requestedModel : requestedModel || 'gemini-3.5-flash-lite';
-      const reply =
-        provider === 'openrouter'
-          ? await callOpenRouter(openRouterKey!, followUpModel, prompt)
-          : await callGemini(geminiApiKey!, followUpModel, [{ text: prompt }], false);
+      const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);
+      if (!res.text) return chainError(res.attempts, res.configured);
       return jsonResponse({
-        reply: normalizeMathDelimiters(reply) || 'Unable to generate reply.',
-        meta: { provider, model: followUpModel },
+        reply: normalizeMathDelimiters(res.text),
+        meta: { provider: res.spec!.id, model: res.spec!.model, answeredBy: res.spec!.label, attempts: res.attempts },
       });
     }
 
     // 3. Solve New Question with Professor RAG Style
-    const referencesText = (body.references || [])
-      .map((r: any, idx: number) => `[Reference ${idx + 1}: ${r.title}]\n${r.content}`)
-      .join('\n\n');
+    const referencesText = openMath
+      ? ''
+      : (body.references || [])
+          .map((r: any, idx: number) => `[Reference ${idx + 1}: ${r.title}]\n${r.content}`)
+          .join('\n\n');
 
-    const systemPrompt = `You are MathMate AI – Learn Mathematics the Way Your Professor Teaches It.
+    const generalPrompt = `You are MathMate AI, a general mathematics tutor. Solve any mathematics problem from any level, with no course or professor context.
+STRICT RULES:
+1. Choose the most standard technique for the problem and name the rule or formula you use.
+2. Show every intermediate step clearly. Use KaTeX ($...$ for inline, $$...$$ for display math).
+3. Respond in ${body.language === 'ar' ? 'Arabic (keeping math symbols in LaTeX)' : 'English'}.
+4. Return ONLY valid JSON matching this schema:
+{
+  "given": "string",
+  "required": "string",
+  "relevantFormula": "string",
+  "stepByStep": ["step 1", "step 2", "..."],
+  "finalAnswer": "string",
+  "additionalExplanation": "string"
+}`;
+
+    const systemPrompt = openMath
+      ? generalPrompt
+      : `You are MathMate AI – Learn Mathematics the Way Your Professor Teaches It.
 Course: ${body.course.name} (${body.course.code})
 Professor's Required Methodology & Notation:
 ${body.course.professorStyle}
@@ -258,24 +445,39 @@ STRICT RULES:
       body.question || 'Solve the attached image problem.'
     }`;
 
-    const rawText =
-      provider === 'openrouter'
-        ? await callOpenRouter(openRouterKey!, solveModel, questionText)
-        : await callGemini(geminiApiKey!, solveModel, parts, true);
-
-    const parsed = parseJsonBlock(rawText || '{}');
+    const imageOnly = Boolean(body.imageBase64);
+    let parsed: any = null;
+    let lastRes: any = null;
+    for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
+      lastRes = await runChain(questionText, parts, true, solveModel, imageOnly);
+      if (!lastRes.text) break;
+      try {
+        parsed = parseJsonBlock(lastRes.text);
+      } catch (err) {
+        console.error(
+          `solve-math: unreadable JSON from ${lastRes.spec?.id}:${lastRes.spec?.model} (attempt ${attempt + 1})`,
+        );
+      }
+    }
+    if (!parsed) return chainError(lastRes?.attempts || [], lastRes?.configured ?? true);
 
     const normalized = normalizeMathDelimiters(parsed);
 
     return jsonResponse({
       solution: {
         ...normalized,
-        matchedExamples: (body.references || []).map((r: any) => ({
+        matchedExamples: (openMath ? [] : body.references || []).map((r: any) => ({
           title: r.title,
           snippet: r.content.slice(0, 220) + '...',
         })),
       },
-      meta: { provider, model: solveModel },
+      meta: {
+        provider: lastRes?.spec?.id || provider,
+        model: lastRes?.spec?.model || solveModel,
+        answeredBy: lastRes?.spec?.label || '',
+        attempts: lastRes?.attempts || [],
+        openMath,
+      },
     });
   } catch (err: any) {
     return new Response(JSON.stringify({ error: err.message }), {

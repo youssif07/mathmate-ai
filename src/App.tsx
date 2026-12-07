@@ -258,6 +258,8 @@ export default function App() {
   const [isSolving, setIsSolving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentSolution, setCurrentSolution] = useState<SolutionResult | null>(null);
+  // Which provider/model actually answered the last solve, straight from the server.
+  const [answeredBy, setAnsweredBy] = useState<string>('');
   const [copied, setCopied] = useState<boolean>(false);
 
   // Follow-up state
@@ -450,6 +452,7 @@ export default function App() {
         // A newer solve started, so this answer is stale: drop it.
         if (requestId !== solveRequestRef.current) return;
         if (error) throw error;
+        setAnsweredBy((data as any)?.meta?.answeredBy || '');
         setCurrentSolution(data.solution);
         setHistory((prev) => [
           {
@@ -1025,6 +1028,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     </button>
                   </div>
                 </div>
+
+                {answeredBy && (
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Answered by {answeredBy}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
