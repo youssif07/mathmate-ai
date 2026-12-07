@@ -117,7 +117,7 @@ const DEFAULT_COURSES: Course[] = [
 
 
 // A solve that has not answered in 75s is treated as a busy tutor: the student can retry.
-const SOLVE_TIMEOUT_MS = 75000;
+const SOLVE_TIMEOUT_MS = 100000;
 const SOLVE_TIMEOUT_MARKER = '__solve_timeout__';
 
 // Turn whatever the backend or provider said into one plain sentence for the visitor.
@@ -126,8 +126,9 @@ const describeModelError = (raw: string): string => {
   const text = original.toLowerCase();
   // Our own access messages are already written for the student: show them as they are.
   if (/you have used your .* solves for today|sign in to solve problems|session expired/.test(text)) return original;
+  if (/vision model|paste the question as text/.test(text)) return original;
   if (/no provider could answer/.test(text)) {
-    return 'The tutor is at capacity right now and could not answer. This question counted toward today\'s solves; try again in a few minutes.';
+    return 'The tutor is at capacity right now and could not answer. Your quota is unchanged; try again in a few minutes.';
   }
   if (/quota|rate limit|429|exceeded/.test(text)) {
     return 'Every model is busy or out of quota right now. Try again in a few minutes.';
