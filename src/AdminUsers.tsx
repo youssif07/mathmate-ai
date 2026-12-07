@@ -35,8 +35,13 @@ const fmtDate = (iso: string | null) => {
 
 const limitLabel = (r: Row) => (r.effective_limit < 0 ? 'Unlimited' : String(r.effective_limit));
 
+const UI_RANK: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
+
 export default function AdminUsers({ role }: { role: string }) {
-  const isAdmin = role === 'admin';
+  // Same order as the server: an owner keeps every control, an admin gets the two actions only.
+  const rank = UI_RANK[String(role || '').toLowerCase()] ?? 1;
+  const isAdmin = rank >= 3;
+  const isOwner = rank >= 4;
   const [rows, setRows] = useState<Row[]>([]);
   const [counts, setCounts] = useState<Counts | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
@@ -346,11 +351,12 @@ export default function AdminUsers({ role }: { role: string }) {
                           Reset password
                         </button>
                         <select
-                          value={r.role === 'admin' ? 'admin' : r.role === 'professor' ? 'professor' : r.tier === 'university' ? 'university' : 'student'}
+                          value={r.role === 'owner' ? 'owner' : r.role === 'admin' ? 'admin' : r.role === 'professor' ? 'professor' : r.tier === 'university' ? 'university' : 'student'}
                           onChange={(e) => setTier(r, e.target.value)}
-                          disabled={busy === r.user_id + ':tier'}
+                          disabled={busy === r.user_id + ':tier' || !isOwner}
                           className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         >
+                          <option value="owner">owner</option>
                           <option value="student">student</option>
                           <option value="university">university</option>
                           <option value="professor">professor</option>

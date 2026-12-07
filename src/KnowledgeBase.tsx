@@ -7,8 +7,10 @@ type DocRow = { id: string; course_id: string; title: string; chars: number; upl
 const kb = (bytes: number) => (bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`);
 const fmt = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
+const UI_RANK: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
+
 export default function KnowledgeBase({ role }: { role: string }) {
-  const isAdmin = role === 'admin';
+  const isAdmin = (UI_RANK[String(role || '').toLowerCase()] ?? 1) >= 3;
   const [rows, setRows] = useState<DocRow[]>([]);
   const [course, setCourse] = useState<string>('all');
   const [err, setErr] = useState<string | null>(null);
