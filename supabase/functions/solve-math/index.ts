@@ -30,6 +30,22 @@ const parseJsonBlock = (text: string) => {
   }
 };
 
+// Free models often emit \\( \\) and \\[ \\] instead of $ / $$; the UI renders KaTeX only for the latter.
+const normalizeMathDelimiters = (value: any): any => {
+  if (typeof value === 'string') {
+    return value
+      .replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner) => `$$${inner}$$`)
+      .replace(/\\\(([\s\S]+?)\\\)/g, (_m, inner) => `$${inner}$`);
+  }
+  if (Array.isArray(value)) return value.map(normalizeMathDelimiters);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, normalizeMathDelimiters(v)])
+    );
+  }
+  return value;
+};
+
 const callGemini = async (apiKey: string, model: string, parts: any[], jsonMode: boolean) => {
   const res = await fetch(`${GEMINI_BASE}/${model}:generateContent?key=${apiKey}`, {
     method: 'POST',
@@ -142,7 +158,7 @@ Respond clearly in ${body.language === 'ar' ? 'Arabic' : 'English'} using KaTeX 
           ? await callOpenRouter(openRouterKey!, followUpModel, prompt)
           : await callGemini(geminiApiKey!, followUpModel, [{ text: prompt }], false);
       return jsonResponse({
-        reply: reply || 'Unable to generate reply.',
+        reply: normalizeMathDelimiters(reply) || 'Unable to generate reply.',
         meta: { provider, model: followUpModel },
       });
     }
@@ -201,9 +217,11 @@ STRICT RULES:
 
     const parsed = parseJsonBlock(rawText || '{}');
 
+    const normalized = normalizeMathDelimiters(parsed);
+
     return jsonResponse({
       solution: {
-        ...parsed,
+        ...normalized,
         matchedExamples: (body.references || []).map((r: any) => ({
           title: r.title,
           snippet: r.content.slice(0, 220) + '...',
