@@ -54,9 +54,14 @@ export const invokeSolve = async (body: unknown): Promise<any> => {
   let res = await call(token);
   if (res.status === 401) {
     // The stored session can lapse while the page stays open: refresh it once and retry.
-    const refreshed = await tokenFor(true);
-    if (!refreshed) await endSession();
-    token = refreshed;
+    let recovered = await tokenFor(true);
+    if (!recovered) {
+      // Another tab may have rotated the refresh token and already stored a fresh one.
+      const { data } = await supabase!.auth.getSession();
+      recovered = data.session?.access_token || '';
+    }
+    if (!recovered) await endSession();
+    token = recovered;
     res = await call(token);
     if (res.status === 401) await endSession();
   }
