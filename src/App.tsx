@@ -36,6 +36,7 @@ import AdminAdmins from './AdminAdmins';
 import PromoCodes from './PromoCodes';
 import KnowledgeBase from './KnowledgeBase';
 import CourseFiles from './CourseFiles';
+import AskProfessor from './AskProfessor';
 import ModelStatus from './ModelStatus';
 
 // Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
@@ -289,6 +290,26 @@ const tabFromHash = (): Tab => {
 };
 
 export default function App({ userEmail = '', onSignOut, role = 'student', roleReady = true }: { userEmail?: string; onSignOut?: () => void; role?: string; roleReady?: boolean } = {}) {
+  // Unread count for the Ask a professor section, so the nav shows a badge without opening the page.
+  const [askUnread, setAskUnread] = useState(0);
+  useEffect(() => {
+    if (!userEmail || !isSupabaseConfigured || !supabase) {
+      setAskUnread(0);
+      return;
+    }
+    let alive = true;
+    const tick = async () => {
+      const r = await supabase!.rpc('ask_unread');
+      if (alive && !r.error) setAskUnread(Number(r.data || 0));
+    };
+    void tick();
+    const id = window.setInterval(() => void tick(), 120000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [userEmail]);
+
   // The same explicit order the server enforces: owner > admin > professor > student. The tabs
   // below are only a courtesy; every action behind them is refused server-side by role rank.
   const ROLE_RANK_UI: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
@@ -972,6 +993,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 >
                   <Icon className="w-4 h-4" />
                   <span>{lang === 'ar' ? item.labelAr : item.labelEn}</span>
+                  {item.id === 'courses' && askUnread > 0 && (
+                    <span className="ml-auto min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
+                      {askUnread > 9 ? '9+' : askUnread}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1688,6 +1714,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {activeTab === 'courses' && (
+          <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
+            <AskProfessor role={role} />
           </div>
         )}
 

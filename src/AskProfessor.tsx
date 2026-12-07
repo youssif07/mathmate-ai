@@ -1,0 +1,372 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import katex from 'katex';
+import { FileText, Paperclip, RefreshCw, Send, Inbox, Download } from 'lucide-react';
+import { supabase } from './lib/supabase';
+
+type Thread = {
+  id: string;
+  student_email: string | null;
+  professor_email: string | null;
+  course_id: string | null;
+  status: string;
+  updated_at: string;
+  unread: boolean;
+  last_body: string | null;
+  last_attachment: string | null;
+};
+
+type Msg = {
+  msg_id: string;
+  author_id: string;
+  author_role: string;
+  body_latex: string | null;
+  attachment_path: string | null;
+  attachment_name: string | null;
+  attachment_bytes: number | null;
+  created_at: string;
+};
+
+type Prof = { user_id: string; email: string };
+
+const MAX_BYTES = 10 * 1024 * 1024;
+
+const Tex = ({ text }: { text: string }) => {
+  const parts = text.split(/(\$\$[\s\S]+?\$\$|\$[^$]+?\$)/g);
+  return (
+    <span>
+      {parts.map((p, i) => {
+        if (p.startsWith('$$') && p.endsWith('$$')) {
+          return (
+            <span
+              key={i}
+              className="block my-1"
+              dangerouslySetInnerHTML={{ __html: katex.renderToString(p.slice(2, -2), { displayMode: true, throwOnError: false }) }}
+            />
+          );
+        }
+        if (p.startsWith('$') && p.endsWith('$')) {
+          return (
+            <span
+              key={i}
+              dangerouslySetInnerHTML={{ __html: katex.renderToString(p.slice(1, -1), { displayMode: false, throwOnError: false }) }}
+            />
+          );
+        }
+        return <span key={i} className="whitespace-pre-wrap">{p}</span>;
+      })}
+    </span>
+  );
+};
+
+const fmt = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+export default function AskProfessor({ role }: { role: string }) {
+  const rank = ({ owner: 4, admin: 3, professor: 2, student: 1 } as Record<string, number>)[String(role || '').toLowerCase()] ?? 1;
+  const isProfessor = rank >= 2;
+  const [professors, setProfessors] = useState<Prof[]>([]);
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [body, setBody] = useState('');
+  const [course, setCourse] = useState('');
+  const [target, setTarget] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [reply, setReply] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const replyInput = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(async () => {
+    if (!supabase) return;
+    const p = await supabase.rpc('ask_professors');
+    if (!p.error) {
+      const list = (p.data || []) as Prof[];
+      setProfessors(list);
+      setTarget((t) => t || list[0]?.user_id || '');
+    }
+    const t = await supabase.rpc('ask_threads');
+    if (t.error) setErr(t.error.message);
+    else setThreads((t.data || []) as Thread[]);
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const openThread = async (id: string) => {
+    if (!supabase) return;
+    setOpenId(id);
+    setErr(null);
+    const r = await supabase.rpc('ask_thread', { p_thread_id: id });
+    if (r.error) setErr(r.error.message);
+    else setMsgs((r.data || []) as Msg[]);
+    void load();
+  };
+
+  const uploadPdf = async (f: File): Promise<{ path: string; name: string; bytes: number }> => {
+    if (!supabase) throw new Error('Backend is not configured.');
+    if (f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf')) throw new Error('Only a PDF can be attached.');
+    if (f.size > MAX_BYTES) throw new Error('That PDF is over 10 MB.');
+    const { data: who } = await supabase.auth.getUser();
+    const uid = who.user?.id;
+    if (!uid) throw new Error('Sign in first.');
+    const path = `${uid}/${crypto.randomUUID()}.pdf`;
+    const up = await supabase.storage.from('ask-professor').upload(path, f, { contentType: 'application/pdf', upsert: false });
+    if (up.error) throw new Error(up.error.message);
+    return { path, name: f.name, bytes: f.size };
+  };
+
+  const send = async () => {
+    if (!supabase) return;
+    setErr(null);
+    setNote(null);
+    setBusy(true);
+    try {
+      if (!target) throw new Error('Pick a professor first.');
+      const att = file ? await uploadPdf(file) : null;
+      const { error } = await supabase.rpc('ask_send_question', {
+        p_professor_id: target,
+        p_course: course || null,
+        p_body: body.trim() || null,
+        p_path: att?.path ?? null,
+        p_name: att?.name ?? null,
+        p_bytes: att?.bytes ?? null,
+      });
+      if (error) throw new Error(error.message);
+      setBody('');
+      setFile(null);
+      setCourse('');
+      if (fileInput.current) fileInput.current.value = '';
+      setNote('Sent. The professor answers when they get to it; you will see the reply here.');
+      await load();
+    } catch (e) {
+      setErr(String((e as Error).message || e));
+    }
+    setBusy(false);
+  };
+
+  const answer = async () => {
+    if (!supabase || !openId) return;
+    setErr(null);
+    setNote(null);
+    setBusy(true);
+    try {
+      if (!reply) throw new Error('Attach your answer as a PDF.');
+      const att = await uploadPdf(reply);
+      const { error } = await supabase.rpc('ask_send_answer', {
+        p_thread_id: openId,
+        p_path: att.path,
+        p_name: att.name,
+        p_bytes: att.bytes,
+      });
+      if (error) throw new Error(error.message);
+      setReply(null);
+      if (replyInput.current) replyInput.current.value = '';
+      setNote('Answer sent. The student sees the PDF on this thread.');
+      await openThread(openId);
+    } catch (e) {
+      setErr(String((e as Error).message || e));
+    }
+    setBusy(false);
+  };
+
+  const download = async (path: string) => {
+    if (!supabase) return;
+    const { data, error } = await supabase.storage.from('ask-professor').createSignedUrl(path, 600);
+    if (error || !data?.signedUrl) {
+      setErr(error?.message || 'Could not open that file.');
+      return;
+    }
+    window.open(data.signedUrl, '_blank');
+  };
+
+  const open = threads.find((t) => t.id === openId) || null;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Inbox className="w-4 h-4 text-indigo-600" />
+          <h3 className="font-bold text-base">Ask a professor</h3>
+        </div>
+        <button onClick={() => void load()} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">
+          <RefreshCw className="w-3.5 h-3.5" /> Refresh
+        </button>
+      </div>
+      <p className="text-[11px] text-slate-500">
+        Write your question or attach it as a PDF, and pick the professor you want to ask. This is not a live chat: the
+        professor reads the questions on the site and answers them one at a time, and the answer comes back here as a
+        PDF. Nothing is emailed to you, so come back to this page to see the reply.
+      </p>
+
+      {err && (
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+          {err}
+        </div>
+      )}
+      {note && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300">
+          {note}
+        </div>
+      )}
+
+      {rank < 3 && (
+        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="grid gap-2 md:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-500">Professor</span>
+              <select
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+                className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                {professors.map((p) => (
+                  <option key={p.user_id} value={p.user_id}>
+                    {p.email}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-500">Course (optional)</span>
+              <input
+                value={course}
+                onChange={(e) => setCourse(e.target.value)}
+                placeholder="MAT112"
+                className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+          </div>
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="text-slate-500">Your question (LaTeX between $ signs is rendered)</span>
+            <textarea
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              rows={4}
+              placeholder="Where does the + C come from in $\int x^2 dx = \frac{x^3}{3} + C$?"
+              className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs"
+            />
+          </label>
+          {body.trim() && (
+            <div className="p-2 rounded bg-slate-50 dark:bg-slate-950 text-xs border border-slate-200 dark:border-slate-800">
+              <Tex text={body} />
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInput}
+              type="file"
+              accept="application/pdf,.pdf"
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+              className="text-xs"
+            />
+            <span className="text-[11px] text-slate-500">PDF only, up to 10 MB.</span>
+            <button
+              onClick={() => void send()}
+              disabled={busy}
+              className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" /> {busy ? 'Sending…' : 'Send question'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="grid gap-3 md:grid-cols-[280px_1fr]">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-[420px] overflow-y-auto">
+          {threads.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => void openThread(t.id)}
+              className={`w-full text-left px-3 py-2 text-xs ${openId === t.id ? 'bg-indigo-50 dark:bg-indigo-950/40' : ''}`}
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold truncate">
+                  {rank >= 2 ? t.student_email || 'student' : t.professor_email || 'professor'}
+                </span>
+                {t.unread && <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 shrink-0" />}
+                <span
+                  className={`ml-auto text-[10px] font-bold uppercase ${t.status === 'answered' ? 'text-emerald-600' : 'text-amber-600'}`}
+                >
+                  {t.status}
+                </span>
+              </div>
+              <div className="text-slate-500 truncate">{t.course_id ? t.course_id + ' · ' : ''}{fmt(t.updated_at)}</div>
+              <div className="text-slate-400 truncate">{t.last_body || t.last_attachment || ''}</div>
+            </button>
+          ))}
+          {!threads.length && <div className="px-3 py-6 text-center text-xs text-slate-500">No questions yet.</div>}
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-3 min-h-[200px]">
+          {!open && <div className="text-xs text-slate-500">Pick a thread to read it.</div>}
+          {open && (
+            <>
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold">
+                  {rank >= 2 ? open.student_email : open.professor_email}
+                  {open.course_id ? ` · ${open.course_id}` : ''}
+                </span>
+                <span className={`font-bold uppercase ${open.status === 'answered' ? 'text-emerald-600' : 'text-amber-600'}`}>
+                  {open.status}
+                </span>
+              </div>
+              <div className="space-y-2 max-h-[300px] overflow-y-auto">
+                {msgs.map((m) => (
+                  <div
+                    key={m.msg_id}
+                    className={`p-2 rounded-lg text-xs border ${
+                      m.author_role === 'professor'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="text-[10px] uppercase text-slate-500 mb-1">
+                      {m.author_role} · {fmt(m.created_at)}
+                    </div>
+                    {m.body_latex && <Tex text={m.body_latex} />}
+                    {m.attachment_path && (
+                      <button
+                        onClick={() => void download(m.attachment_path!)}
+                        className="mt-1.5 flex items-center gap-1.5 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-semibold"
+                      >
+                        <Download className="w-3 h-3" /> {m.attachment_name || 'PDF'}
+                        {m.attachment_bytes ? ` (${Math.round(m.attachment_bytes / 1024)} KB)` : ''}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {rank >= 2 && (
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <input
+                    ref={replyInput}
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    onChange={(e) => setReply(e.target.files?.[0] || null)}
+                    className="text-xs"
+                  />
+                  <button
+                    onClick={() => void answer()}
+                    disabled={busy}
+                    className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Paperclip className="w-3.5 h-3.5" /> {busy ? 'Sending…' : 'Send PDF answer'}
+                  </button>
+                </div>
+              )}
+              {rank < 2 && open.status === 'sent' && (
+                <div className="flex items-center gap-1.5 text-[11px] text-amber-600">
+                  <FileText className="w-3.5 h-3.5" /> Sent. Waiting for the professor's answer.
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
