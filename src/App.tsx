@@ -26,7 +26,7 @@ import {
   LayoutDashboard,
   LogOut,
 } from 'lucide-react';
-import { supabase, isSupabaseConfigured } from './lib/supabase';
+import { supabase, isSupabaseConfigured, invokeSolve } from './lib/supabase';
 
 // Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
@@ -434,8 +434,7 @@ export default function App({ userEmail = '', onSignOut }: { userEmail?: string;
     const requestId = ++solveRequestRef.current;
     try {
       if (isSupabaseConfigured && supabase) {
-        const pending = supabase.functions.invoke('solve-math', {
-          body: {
+        const pending = invokeSolve({
             mode: 'solve',
             provider: solveModel.provider,
             model: solveModel.model,
@@ -445,7 +444,6 @@ export default function App({ userEmail = '', onSignOut }: { userEmail?: string;
             imageBase64: uploadedImageBase64,
             references: matchedDocs,
             language: lang,
-          },
         });
         const timedOut = new Promise<never>((_, reject) => {
           solveTimerRef.current = setTimeout(
@@ -453,10 +451,9 @@ export default function App({ userEmail = '', onSignOut }: { userEmail?: string;
             SOLVE_TIMEOUT_MS
           );
         });
-        const { data, error } = await Promise.race([pending, timedOut]);
+        const data = await Promise.race([pending, timedOut]);
         // A newer solve started, so this answer is stale: drop it.
         if (requestId !== solveRequestRef.current) return;
-        if (error) throw error;
         setAnsweredBy((data as any)?.meta?.answeredBy || '');
         setCurrentSolution(data.solution);
         setHistory((prev) => [

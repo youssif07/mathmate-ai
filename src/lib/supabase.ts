@@ -8,3 +8,34 @@ export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;
+
+/**
+ * Calls the solve-math function with the signed-in user's token.
+ * supabase.functions.invoke hides the server's message on a non-2xx answer, and the server writes
+ * the sentence the student should read ("You have used your 5 solves for today..."), so call it directly.
+ */
+export const invokeSolve = async (body: unknown): Promise<any> => {
+  if (!supabase) throw new Error('Backend is not configured.');
+  const { data: sessionData } = await supabase.auth.getSession();
+  const token = sessionData.session?.access_token;
+  if (!token) throw new Error('Sign in to solve problems.');
+  const res = await fetch(`${supabaseUrl}/functions/v1/solve-math`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: supabaseAnonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  let payload: any = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (!res.ok) {
+    throw new Error(payload?.error || `The solver returned ${res.status}.`);
+  }
+  return payload;
+};
