@@ -16,6 +16,8 @@ type Row = {
   joined: string;
   last_active: string | null;
   banned: boolean;
+  email_unverified: boolean;
+  allow_unverified: boolean;
 };
 
 type Act = {
@@ -461,6 +463,14 @@ export default function AdminUsers({ role }: { role: string }) {
                           banned
                         </span>
                       )}
+                      {r.email_unverified && (
+                        <span
+                          className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold uppercase"
+                          title="The email address was never confirmed. The account cannot solve until it is confirmed or you let it in."
+                        >
+                          unverified
+                        </span>
+                      )}
                     </td>
                     <td className="px-2 py-2 capitalize">{r.role}</td>
                     <td className="px-2 py-2 capitalize">{r.tier}</td>
@@ -514,6 +524,34 @@ export default function AdminUsers({ role }: { role: string }) {
                           className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 font-semibold disabled:opacity-50"
                         >
                           Reset today
+                        </button>
+                        <button
+                          onClick={() =>
+                            void run(
+                              'unv:' + r.user_id,
+                              () =>
+                                supabase!.rpc('staff_allow_unverified', {
+                                  p_user_id: r.user_id,
+                                  p_allow: !r.allow_unverified,
+                                }),
+                              r.allow_unverified
+                                ? `${r.email} is back to needing a confirmed email.`
+                                : `${r.email} can now sign in and solve without confirming the email.`
+                            )
+                          }
+                          disabled={busy === 'unv:' + r.user_id}
+                          title={
+                            r.allow_unverified
+                              ? 'Undo the let-in: this account goes back to needing a confirmed email.'
+                              : 'Lets this account sign in and solve even though the email was never confirmed.'
+                          }
+                          className={`px-2 py-1 rounded border font-semibold disabled:opacity-50 ${
+                            r.allow_unverified
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {r.allow_unverified ? 'Undo let-in' : 'Let in'}
                         </button>
                         <button
                           onClick={() => void resetPassword(r)}
