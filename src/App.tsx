@@ -112,58 +112,30 @@ const DEFAULT_COURSES: Course[] = [
   },
 ];
 
-interface AiModelOption {
-  id: string;
-  label: string;
-  provider: 'gemini' | 'openrouter';
-  model: string;
-}
 
-// Only models that returned a real solution from the live backend are listed here.
-const AI_MODELS: AiModelOption[] = [
-  {
-    id: 'nemotron-nano',
-    label: 'Nemotron Nano (free) - default',
-    provider: 'openrouter',
-    model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
-  },
-  {
-    id: 'nemotron-35',
-    label: 'Nemotron 3.5 (free)',
-    provider: 'openrouter',
-    model: 'nvidia/nemotron-3.5-super-vl:free',
-  },
-  { id: 'auto-free', label: 'OpenRouter Auto (free)', provider: 'openrouter', model: 'openrouter/free' },
-  // The server rotates through several Gemini free models; this pick starts the pool at the one with quota left.
-  { id: 'gemini-flash', label: 'Gemini (free pool, rotating)', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
-];
-
-const DEFAULT_MODEL_ID = 'nemotron-nano';
-// A solve that has not answered in 75s is treated as a busy model: the visitor can retry or switch.
+// A solve that has not answered in 75s is treated as a busy tutor: the student can retry.
 const SOLVE_TIMEOUT_MS = 75000;
 const SOLVE_TIMEOUT_MARKER = '__solve_timeout__';
-// Image questions are read by Gemini; it stays the vision path whatever the picker says.
-const GEMINI_VISION_MODEL = AI_MODELS.find((m) => m.provider === 'gemini') || AI_MODELS[AI_MODELS.length - 1];
 
 // Turn whatever the backend or provider said into one plain sentence for the visitor.
-const describeModelError = (raw: string, modelLabel: string): string => {
+const describeModelError = (raw: string): string => {
   const original = String(raw || '');
   const text = original.toLowerCase();
   // Our own access messages are already written for the student: show them as they are.
   if (/you have used your .* solves for today|sign in to solve problems/.test(text)) return original;
   if (/quota|rate limit|429|exceeded/.test(text)) {
-    return `${modelLabel} has hit its usage limit for now. Pick another model from the list and try again, or come back later.`;
+    return 'Every model is busy or out of quota right now. Try again in a few minutes.';
   }
   if (/cut short|length limit|max_tokens|maxoutputtokens|token limit/.test(text)) {
-    return 'The answer was cut short before it finished. Try again, or pick another model from the list.';
+    return 'The answer was cut short before it finished. Try again.';
   }
   if (/high demand|503|unavailable|overload|busy/.test(text)) {
-    return `${modelLabel} is busy right now. Try again in a minute, or pick another model from the list.`;
+    return 'The tutor is busy right now. Try again in a minute.';
   }
   if (/api key|unauthorized|forbidden|401|403|not configured/.test(text)) {
-    return `${modelLabel} could not be reached because of a server key problem. Pick another model from the list.`;
+    return 'The tutor could not be reached because of a server problem. Try again in a minute.';
   }
-  return `${modelLabel} did not return an answer. Try again, or pick another model from the list.`;
+  return 'The tutor did not return a usable answer. Try again in a minute.';
 };
 
 // The edge function returns {error: "..."} with a non-2xx status; pull that text out of the error.
@@ -252,13 +224,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   });
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(OPEN_MATH_ID);
-  const [selectedModelId, setSelectedModelId] = useState<string>(
-    () => {
-      const saved = localStorage.getItem('mathmate_model');
-      const usable = saved && saved !== 'gemini-flash' && AI_MODELS.some((m) => m.id === saved);
-      return usable ? (saved as string) : DEFAULT_MODEL_ID;
-    }
-  );
   const [questionInput, setQuestionInput] = useState<string>('');
   const [uploadedImageBase64, setUploadedImageBase64] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
@@ -319,10 +284,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
     localStorage.setItem('mathmate_history', JSON.stringify(history));
   }, [history]);
 
-  useEffect(() => {
-    localStorage.setItem('mathmate_model', selectedModelId);
-  }, [selectedModelId]);
-
   // Courses come from Supabase when it is configured; the built-in list is the fallback.
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
@@ -355,7 +316,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
       ? OPEN_MATH_COURSE
       : courses.find((c) => c.id === selectedCourseId) || courses[0];
   const isOpenMath = activeCourse.id === OPEN_MATH_ID;
-  const activeModel = AI_MODELS.find((m) => m.id === selectedModelId) || AI_MODELS[0];
 
   const extractPdfText = async (file: File): Promise<string> => {
     const arrayBuffer = await file.arrayBuffer();
@@ -453,17 +413,12 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
     setFollowUpThread([]);
 
     const matchedDocs = isOpenMath ? [] : retrieveRelevantDocs(activeCourse.id, question);
-    // Uploaded images are read by Gemini (vision); the other models are text-only.
-    const solveModel =
-      uploadedImageBase64 && activeModel.provider === 'openrouter' ? GEMINI_VISION_MODEL : activeModel;
 
     const requestId = ++solveRequestRef.current;
     try {
       if (isSupabaseConfigured && supabase) {
         const pending = invokeSolve({
             mode: 'solve',
-            provider: solveModel.provider,
-            model: solveModel.model,
             course: activeCourse,
             openMath: isOpenMath,
             question: question,
@@ -533,11 +488,11 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
       if (requestId !== solveRequestRef.current) return;
       if (err?.message === SOLVE_TIMEOUT_MARKER) {
         setErrorMsg(
-          `${solveModel.label} took too long to answer. Try again, or pick another model from the list.`
+          'The tutor took too long to answer. Try again in a minute.'
         );
       } else {
         const detail = await readInvokeError(err);
-        setErrorMsg(describeModelError(detail, solveModel.label));
+        setErrorMsg(describeModelError(detail));
       }
     } finally {
       if (solveTimerRef.current) {
@@ -613,8 +568,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
         const { data, error } = await supabase.functions.invoke('solve-math', {
           body: {
             mode: 'followup',
-            provider: activeModel.provider,
-            model: activeModel.model,
             course: activeCourse,
             openMath: isOpenMath,
             originalQuestion: questionInput,
@@ -639,7 +592,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
       const detail = await readInvokeError(err);
       setFollowUpThread((prev) => [
         ...prev,
-        { role: 'tutor', text: describeModelError(detail, activeModel.label) },
+        { role: 'tutor', text: describeModelError(detail) },
       ]);
     } finally {
       setIsFollowingUp(false);
@@ -935,25 +888,6 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     </optgroup>
                   </select>
 
-                  <select
-                    value={selectedModelId}
-                    onChange={(e) => setSelectedModelId(e.target.value)}
-                    disabled={Boolean(uploadedImageBase64)}
-                    title={
-                      uploadedImageBase64
-                        ? lang === 'ar'
-                          ? 'حل الصور يتم عبر Gemini'
-                          : 'Image questions are solved by Gemini'
-                        : undefined
-                    }
-                    className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-medium disabled:opacity-60"
-                  >
-                    {AI_MODELS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
               </div>
 
@@ -965,13 +899,6 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 </p>
               )}
 
-              {uploadedImageBase64 && (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
-                  {lang === 'ar'
-                    ? 'حل الصور يتم عبر Gemini، لذا تم تعطيل اختيار النموذج لهذا السؤال.'
-                    : 'Image questions are solved by Gemini, so the model picker is off for this question.'}
-                </p>
-              )}
 
               {/* Quick LaTeX Toolbar */}
               <div className="flex flex-wrap gap-1.5">
@@ -1194,7 +1121,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   </div>
                 </div>
 
-                {answeredBy && (
+                {answeredBy && isStaff && (
                   <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     Answered by {answeredBy}
                   </div>
