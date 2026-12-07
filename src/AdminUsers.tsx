@@ -367,9 +367,10 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
           {filter === 'guests' ? (
             <>
             <p className="text-[11px] text-slate-500">
-              Guests are people who used the site without signing in. Each row is one browser session, keyed by a token
-              that browser keeps, with the IP it came from. IP is a rough identifier: mobile networks and whole campuses
-              can put many people behind one address, so check the solve count and timing before banning.
+              {t(
+                'Guests are people who used the site without signing in. Each row is one browser session, keyed by a token that browser keeps, with the IP it came from. IP is a rough identifier: mobile networks and whole campuses can put many people behind one address, so check the solve count and timing before banning.',
+                'الضيوف هم من استخدموا الموقع بدون تسجيل دخول. كل سطر جلسة متصفح واحدة، مربوطة بتوكن يحتفظ به المتصفح، مع عنوان IP الذي جاءت منه. العنوان تقدير تقريبي: شبكات الموبايل والجامعات كلها قد تظهر بعنوان واحد، فتحقق من عدد الحلول والتوقيت قبل الحظر.',
+              )}
             </p>
             <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
               <table className="w-full text-xs">
@@ -696,7 +697,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                 <input
                   value={ipNote}
                   onChange={(e) => setIpNote(e.target.value)}
-                  placeholder="why this IP is banned"
+                  placeholder={t('why this IP is banned', 'سبب حظر هذا العنوان')}
                   className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
               </div>
@@ -713,9 +714,9 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                 <thead className="text-slate-500">
                   <tr>
                     <th className="text-left py-1 pr-3 font-semibold">{t('IP', 'IP')}</th>
-                    <th className="text-left py-1 pr-3 font-semibold">State</th>
-                    <th className="text-left py-1 pr-3 font-semibold">Note</th>
-                    <th className="text-left py-1 pr-3 font-semibold">Banned</th>
+                    <th className="text-left py-1 pr-3 font-semibold">{t('State', 'الحالة')}</th>
+                    <th className="text-left py-1 pr-3 font-semibold">{t('Note', 'ملاحظة')}</th>
+                    <th className="text-left py-1 pr-3 font-semibold">{t('Banned', 'محظور')}</th>
                     <th className="text-left py-1 font-semibold">{t('Controls', 'التحكم')}</th>
                   </tr>
                 </thead>
@@ -724,7 +725,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                     <tr key={b.ip} className="border-t border-slate-200 dark:border-slate-800">
                       <td className="py-1 pr-3 font-mono">{b.ip}</td>
                       <td className={`py-1 pr-3 font-semibold ${b.active ? 'text-rose-600' : 'text-slate-500'}`}>
-                        {b.active ? 'Banned' : 'Lifted'}
+                        {b.active ? t('Banned', 'محظور') : t('Lifted', 'مرفوع')}
                       </td>
                       <td className="py-1 pr-3">{b.note || '—'}</td>
                       <td className="py-1 pr-3 whitespace-nowrap">{new Date(b.created_at).toLocaleDateString()}</td>
@@ -738,7 +739,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                               : 'border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
                           }`}
                         >
-                          {b.active ? 'Lift ban' : 'Ban again'}
+                          {b.active ? t('Lift ban', 'ارفع الحظر') : t('Ban again', 'احظر مرة أخرى')}
                         </button>
                       </td>
                     </tr>
@@ -746,13 +747,15 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                 </tbody>
               </table>
             ) : (
-              <p className="text-[11px] text-slate-500">No IP bans yet.</p>
+              <p className="text-[11px] text-slate-500">{t('No IP bans yet.', 'لا توجد عناوين محظورة بعد.')}</p>
             )}
           </div>
           <p className="text-[11px] text-slate-500">
-            A per-user limit overrides the tier default and survives the daily reset; the usage counter still resets
-            every 24 hours. Every change is recorded in the admin audit log with who changed what and when.
-. The ceiling is 1,000 a day; type "unlimited" to remove a limit.</p>
+            {t(
+              'A per-user limit overrides the tier default and survives the daily reset; the usage counter still resets every 24 hours. Every change is recorded in the admin audit log with who changed what and when. The ceiling is 1,000 a day; type "unlimited" to remove a limit.',
+              'حد المستخدم يتجاوز حد الفئة ويظل بعد التصفير اليومي؛ عدّاد الاستخدام يتصفر كل 24 ساعة. كل تغيير يُسجل في سجل التدقيق بمن غيّر ماذا ومتى. السقف 1000 يوميًا؛ اكتب "unlimited" لإزالة الحد.',
+            )}
+          </p>
         </>
       )}
     </div>
