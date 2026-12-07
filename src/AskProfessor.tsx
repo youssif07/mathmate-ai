@@ -30,6 +30,24 @@ type Prof = { user_id: string; email: string };
 
 const MAX_BYTES = 10 * 1024 * 1024;
 
+// Database and storage errors are written for a developer. Turn the ones a student or professor
+// can actually hit into a sentence in their own language, and leave anything unknown untouched.
+const friendly = (raw: string, ar: boolean): string => {
+  const r = (raw || '').toLowerCase();
+  if (r.includes('only a pdf')) return ar ? 'يمكن إرفاق ملف PDF فقط.' : 'Only a PDF can be attached.';
+  if (r.includes('over 10 mb')) return ar ? 'حجم الملف أكبر من 10 ميجابايت.' : 'That PDF is over 10 MB.';
+  if (r.includes('not allowed')) return ar ? 'ليس لديك صلاحية لفتح هذه المحادثة.' : 'You do not have access to this thread.';
+  if (r.includes('no such thread')) return ar ? 'هذه المحادثة لم تعد موجودة.' : 'That thread no longer exists.';
+  if (r.includes('not a professor')) return ar ? 'هذا الحساب ليس حساب دكتور.' : 'That account is not a professor.';
+  if (r.includes('write a question')) return ar ? 'اكتب سؤالك أو أرفق ملف PDF.' : 'Write a question or attach a PDF.';
+  if (r.includes('attach the answer')) return ar ? 'أرفق الرد كملف PDF.' : 'Attach the answer as a PDF.';
+  if (r.includes('too long')) return ar ? 'السؤال طويل جداً، اختصره قليلاً.' : 'That question is too long; shorten it a little.';
+  if (r.includes('not signed in') || r.includes('sign in first')) return ar ? 'سجّل الدخول أولاً.' : 'Sign in first.';
+  if (r.includes('permission denied') || r.includes('row-level security'))
+    return ar ? 'تعذر تنفيذ العملية. أعد المحاولة.' : 'That action was refused. Try again.';
+  return raw;
+};
+
 const Tex = ({ text }: { text: string }) => {
   const parts = text.split(/(\$\$[\s\S]+?\$\$|\$[^$]+?\$)/g);
   return (
@@ -58,12 +76,12 @@ const Tex = ({ text }: { text: string }) => {
   );
 };
 
-const fmt = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const fmt = (iso: string, ar: boolean) =>
+  new Date(iso).toLocaleString(ar ? 'ar-EG' : undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-export default function AskProfessor({ role }: { role: string }) {
+export default function AskProfessor({ role, lang = 'en' }: { role: string; lang?: 'en' | 'ar' }) {
+  const ar = lang === 'ar';
   const rank = ({ owner: 4, admin: 3, professor: 2, student: 1 } as Record<string, number>)[String(role || '').toLowerCase()] ?? 1;
-  const isProfessor = rank >= 2;
   const [professors, setProfessors] = useState<Prof[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -88,9 +106,9 @@ export default function AskProfessor({ role }: { role: string }) {
       setTarget((t) => t || list[0]?.user_id || '');
     }
     const t = await supabase.rpc('ask_threads');
-    if (t.error) setErr(t.error.message);
+    if (t.error) setErr(friendly(t.error.message, ar));
     else setThreads((t.data || []) as Thread[]);
-  }, []);
+  }, [ar]);
 
   useEffect(() => {
     void load();
@@ -101,21 +119,22 @@ export default function AskProfessor({ role }: { role: string }) {
     setOpenId(id);
     setErr(null);
     const r = await supabase.rpc('ask_thread', { p_thread_id: id });
-    if (r.error) setErr(r.error.message);
+    if (r.error) setErr(friendly(r.error.message, ar));
     else setMsgs((r.data || []) as Msg[]);
     void load();
   };
 
   const uploadPdf = async (f: File): Promise<{ path: string; name: string; bytes: number }> => {
     if (!supabase) throw new Error('Backend is not configured.');
-    if (f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf')) throw new Error('Only a PDF can be attached.');
-    if (f.size > MAX_BYTES) throw new Error('That PDF is over 10 MB.');
+    if (f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf'))
+      throw new Error(ar ? 'يمكن إرفاق ملف PDF فقط.' : 'Only a PDF can be attached.');
+    if (f.size > MAX_BYTES) throw new Error(ar ? 'حجم الملف أكبر من 10 ميجابايت.' : 'That PDF is over 10 MB.');
     const { data: who } = await supabase.auth.getUser();
     const uid = who.user?.id;
-    if (!uid) throw new Error('Sign in first.');
+    if (!uid) throw new Error(ar ? 'سجّل الدخول أولاً.' : 'Sign in first.');
     const path = `${uid}/${crypto.randomUUID()}.pdf`;
     const up = await supabase.storage.from('ask-professor').upload(path, f, { contentType: 'application/pdf', upsert: false });
-    if (up.error) throw new Error(up.error.message);
+    if (up.error) throw new Error(friendly(up.error.message, ar));
     return { path, name: f.name, bytes: f.size };
   };
 
@@ -125,7 +144,8 @@ export default function AskProfessor({ role }: { role: string }) {
     setNote(null);
     setBusy(true);
     try {
-      if (!target) throw new Error('Pick a professor first.');
+      if (!target) throw new Error(ar ? 'اختر الدكتور أولاً.' : 'Pick a professor first.');
+      if (!body.trim() && !file) throw new Error(ar ? 'اكتب سؤالك أو أرفق ملف PDF.' : 'Write a question or attach a PDF.');
       const att = file ? await uploadPdf(file) : null;
       const { error } = await supabase.rpc('ask_send_question', {
         p_professor_id: target,
@@ -135,15 +155,15 @@ export default function AskProfessor({ role }: { role: string }) {
         p_name: att?.name ?? null,
         p_bytes: att?.bytes ?? null,
       });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(friendly(error.message, ar));
       setBody('');
       setFile(null);
       setCourse('');
       if (fileInput.current) fileInput.current.value = '';
-      setNote('Sent. The professor answers when they get to it; you will see the reply here.');
+      setNote(ar ? 'تم الإرسال. سيجيب الدكتور عندما يصل إليه، وستراه هنا.' : 'Sent. The professor answers when they get to it; you will see the reply here.');
       await load();
     } catch (e) {
-      setErr(String((e as Error).message || e));
+      setErr(friendly(String((e as Error).message || e), ar));
     }
     setBusy(false);
   };
@@ -154,7 +174,7 @@ export default function AskProfessor({ role }: { role: string }) {
     setNote(null);
     setBusy(true);
     try {
-      if (!reply) throw new Error('Attach your answer as a PDF.');
+      if (!reply) throw new Error(ar ? 'أرفق الرد كملف PDF.' : 'Attach your answer as a PDF.');
       const att = await uploadPdf(reply);
       const { error } = await supabase.rpc('ask_send_answer', {
         p_thread_id: openId,
@@ -162,13 +182,13 @@ export default function AskProfessor({ role }: { role: string }) {
         p_name: att.name,
         p_bytes: att.bytes,
       });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(friendly(error.message, ar));
       setReply(null);
       if (replyInput.current) replyInput.current.value = '';
-      setNote('Answer sent. The student sees the PDF on this thread.');
+      setNote(ar ? 'تم إرسال الرد. سيرى الطالب الملف على هذه المحادثة.' : 'Answer sent. The student sees the PDF on this thread.');
       await openThread(openId);
     } catch (e) {
-      setErr(String((e as Error).message || e));
+      setErr(friendly(String((e as Error).message || e), ar));
     }
     setBusy(false);
   };
@@ -177,7 +197,7 @@ export default function AskProfessor({ role }: { role: string }) {
     if (!supabase) return;
     const { data, error } = await supabase.storage.from('ask-professor').createSignedUrl(path, 600);
     if (error || !data?.signedUrl) {
-      setErr(error?.message || 'Could not open that file.');
+      setErr(friendly(error?.message || '', ar) || (ar ? 'تعذر فتح الملف.' : 'Could not open that file.'));
       return;
     }
     window.open(data.signedUrl, '_blank');
@@ -186,20 +206,20 @@ export default function AskProfessor({ role }: { role: string }) {
   const open = threads.find((t) => t.id === openId) || null;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" dir={ar ? 'rtl' : 'ltr'}>
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Inbox className="w-4 h-4 text-indigo-600" />
-          <h3 className="font-bold text-base">Ask a professor</h3>
+          <h3 className="font-bold text-base">{ar ? 'اسأل دكتور' : 'Ask a professor'}</h3>
         </div>
         <button onClick={() => void load()} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          <RefreshCw className="w-3.5 h-3.5" /> {ar ? 'تحديث' : 'Refresh'}
         </button>
       </div>
       <p className="text-[11px] text-slate-500">
-        Write your question or attach it as a PDF, and pick the professor you want to ask. This is not a live chat: the
-        professor reads the questions on the site and answers them one at a time, and the answer comes back here as a
-        PDF. Nothing is emailed to you, so come back to this page to see the reply.
+        {ar
+          ? 'اكتب سؤالك أو أرفقه كملف PDF، واختر الدكتور الذي تريد سؤاله. هذا ليس محادثة فورية: الدكتور يقرأ الأسئلة على الموقع ويجيب عليها واحداً تلو الآخر، ويصلك الرد هنا كملف PDF. لا يُرسل أي بريد إلكتروني، فارجع إلى هذه الصفحة لرؤية الرد.'
+          : 'Write your question or attach it as a PDF, and pick the professor you want to ask. This is not a live chat: the professor reads the questions on the site and answers them one at a time, and the answer comes back here as a PDF. Nothing is emailed to you, so come back to this page to see the reply.'}
       </p>
 
       {err && (
@@ -217,7 +237,7 @@ export default function AskProfessor({ role }: { role: string }) {
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
           <div className="grid gap-2 md:grid-cols-2">
             <label className="flex flex-col gap-1 text-xs">
-              <span className="text-slate-500">Professor</span>
+              <span className="text-slate-500">{ar ? 'الدكتور' : 'Professor'}</span>
               <select
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
@@ -231,7 +251,7 @@ export default function AskProfessor({ role }: { role: string }) {
               </select>
             </label>
             <label className="flex flex-col gap-1 text-xs">
-              <span className="text-slate-500">Course (optional)</span>
+              <span className="text-slate-500">{ar ? 'المقرر (اختياري)' : 'Course (optional)'}</span>
               <input
                 value={course}
                 onChange={(e) => setCourse(e.target.value)}
@@ -241,12 +261,24 @@ export default function AskProfessor({ role }: { role: string }) {
             </label>
           </div>
           <label className="flex flex-col gap-1 text-xs">
-            <span className="text-slate-500">Your question (LaTeX between $ signs is rendered)</span>
+            <span className="text-slate-500">
+              {ar ? 'سؤالك (اكتب الرياضيات بين علامتي $ ليتم تنسيقها)' : 'Your question (LaTeX between $ signs is rendered)'}
+            </span>
             <textarea
               value={body}
               onChange={(e) => setBody(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  if (!busy) void send();
+                }
+              }}
               rows={4}
-              placeholder="Where does the + C come from in $\int x^2 dx = \frac{x^3}{3} + C$?"
+              placeholder={
+                ar
+                  ? 'من أين يأتي $+ C$ في $\\int x^2 dx = \\frac{x^3}{3} + C$؟'
+                  : 'Where does the + C come from in $\\int x^2 dx = \\frac{x^3}{3} + C$?'
+              }
               className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs"
             />
           </label>
@@ -263,13 +295,13 @@ export default function AskProfessor({ role }: { role: string }) {
               onChange={(e) => setFile(e.target.files?.[0] || null)}
               className="text-xs"
             />
-            <span className="text-[11px] text-slate-500">PDF only, up to 10 MB.</span>
+            <span className="text-[11px] text-slate-500">{ar ? 'PDF فقط، بحد أقصى 10 ميجابايت.' : 'PDF only, up to 10 MB.'}</span>
             <button
               onClick={() => void send()}
               disabled={busy}
-              className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50"
+              className="ms-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50"
             >
-              <Send className="w-3.5 h-3.5" /> {busy ? 'Sending…' : 'Send question'}
+              <Send className="w-3.5 h-3.5" /> {busy ? (ar ? 'جارٍ الإرسال…' : 'Sending…') : ar ? 'إرسال السؤال' : 'Send question'}
             </button>
           </div>
         </div>
@@ -281,28 +313,35 @@ export default function AskProfessor({ role }: { role: string }) {
             <button
               key={t.id}
               onClick={() => void openThread(t.id)}
-              className={`w-full text-left px-3 py-2 text-xs ${openId === t.id ? 'bg-indigo-50 dark:bg-indigo-950/40' : ''}`}
+              className={`w-full text-start px-3 py-2 text-xs ${openId === t.id ? 'bg-indigo-50 dark:bg-indigo-950/40' : ''}`}
             >
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold truncate">
-                  {rank >= 2 ? t.student_email || 'student' : t.professor_email || 'professor'}
+                  {rank >= 2 ? t.student_email || (ar ? 'طالب' : 'student') : t.professor_email || (ar ? 'دكتور' : 'professor')}
                 </span>
                 {t.unread && <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 shrink-0" />}
                 <span
-                  className={`ml-auto text-[10px] font-bold uppercase ${t.status === 'answered' ? 'text-emerald-600' : 'text-amber-600'}`}
+                  className={`ms-auto text-[10px] font-bold uppercase ${t.status === 'answered' ? 'text-emerald-600' : 'text-amber-600'}`}
                 >
-                  {t.status}
+                  {t.status === 'answered' ? (ar ? 'تمت الإجابة' : 'answered') : ar ? 'تم الإرسال' : 'sent'}
                 </span>
               </div>
-              <div className="text-slate-500 truncate">{t.course_id ? t.course_id + ' · ' : ''}{fmt(t.updated_at)}</div>
+              <div className="text-slate-500 truncate">
+                {t.course_id ? t.course_id + ' · ' : ''}
+                {fmt(t.updated_at, ar)}
+              </div>
               <div className="text-slate-400 truncate">{t.last_body || t.last_attachment || ''}</div>
             </button>
           ))}
-          {!threads.length && <div className="px-3 py-6 text-center text-xs text-slate-500">No questions yet.</div>}
+          {!threads.length && (
+            <div className="px-3 py-6 text-center text-xs text-slate-500">
+              {ar ? 'لا توجد أسئلة بعد.' : 'No questions yet.'}
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-3 min-h-[200px]">
-          {!open && <div className="text-xs text-slate-500">Pick a thread to read it.</div>}
+          {!open && <div className="text-xs text-slate-500">{ar ? 'اختر محادثة لقراءتها.' : 'Pick a thread to read it.'}</div>}
           {open && (
             <>
               <div className="flex items-center justify-between text-xs">
@@ -311,7 +350,7 @@ export default function AskProfessor({ role }: { role: string }) {
                   {open.course_id ? ` · ${open.course_id}` : ''}
                 </span>
                 <span className={`font-bold uppercase ${open.status === 'answered' ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {open.status}
+                  {open.status === 'answered' ? (ar ? 'تمت الإجابة' : 'answered') : ar ? 'تم الإرسال' : 'sent'}
                 </span>
               </div>
               <div className="space-y-2 max-h-[300px] overflow-y-auto">
@@ -325,7 +364,7 @@ export default function AskProfessor({ role }: { role: string }) {
                     }`}
                   >
                     <div className="text-[10px] uppercase text-slate-500 mb-1">
-                      {m.author_role} · {fmt(m.created_at)}
+                      {m.author_role === 'professor' ? (ar ? 'الدكتور' : 'professor') : ar ? 'الطالب' : 'student'} · {fmt(m.created_at, ar)}
                     </div>
                     {m.body_latex && <Tex text={m.body_latex} />}
                     {m.attachment_path && (
@@ -352,15 +391,15 @@ export default function AskProfessor({ role }: { role: string }) {
                   <button
                     onClick={() => void answer()}
                     disabled={busy}
-                    className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50"
+                    className="ms-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50"
                   >
-                    <Paperclip className="w-3.5 h-3.5" /> {busy ? 'Sending…' : 'Send PDF answer'}
+                    <Paperclip className="w-3.5 h-3.5" /> {busy ? (ar ? 'جارٍ الإرسال…' : 'Sending…') : ar ? 'إرسال الرد كملف PDF' : 'Send PDF answer'}
                   </button>
                 </div>
               )}
               {rank < 2 && open.status === 'sent' && (
                 <div className="flex items-center gap-1.5 text-[11px] text-amber-600">
-                  <FileText className="w-3.5 h-3.5" /> Sent. Waiting for the professor's answer.
+                  <FileText className="w-3.5 h-3.5" /> {ar ? 'تم الإرسال. في انتظار رد الدكتور.' : "Sent. Waiting for the professor's answer."}
                 </div>
               )}
             </>

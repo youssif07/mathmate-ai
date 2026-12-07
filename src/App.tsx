@@ -1377,6 +1377,13 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 rows={4}
                 value={questionInput}
                 onChange={(e) => setQuestionInput(e.target.value)}
+                onKeyDown={(e) => {
+                  // Ctrl/Cmd + Enter solves, so a long question never needs the mouse.
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    if (questionInput.trim() && !isSolving) void handleSolve();
+                  }
+                }}
                 placeholder={
                   lang === 'ar'
                     ? "اكتب المسألة الرياضية هنا (يدعم رموز LaTeX مثل $y'' + 4y = \\sin(2x)$)..."
@@ -1384,6 +1391,10 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 }
                 className="w-full p-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
               />
+
+              <div className="text-[11px] text-slate-400 text-right -mt-1">
+                {lang === 'ar' ? 'Ctrl + Enter للحل' : 'Ctrl + Enter to solve'}
+              </div>
 
               {questionInput && (
                 <div className="p-3 rounded-xl bg-slate-100/70 dark:bg-slate-800/50 text-sm">
@@ -1743,7 +1754,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
         {activeTab === 'courses' && (
           <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
-            <AskProfessor role={role} />
+            <AskProfessor role={role} lang={lang} />
           </div>
         )}
 
