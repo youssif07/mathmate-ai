@@ -456,21 +456,23 @@ export default function AdminUsers({ role }: { role: string }) {
                 {shown.map((r) => (
                   <Fragment key={r.user_id}>
                   <tr className="border-t border-slate-100 dark:border-slate-800">
-                    <td className="px-2 py-2 font-medium text-slate-800 dark:text-slate-200 max-w-[170px] truncate" title={r.email}>
-                      {r.email}
+                    <td className="px-2 py-2 font-medium text-slate-800 dark:text-slate-200 max-w-[170px]" title={r.email}>
+                      <div className="truncate max-w-[165px]">{r.email}</div>
+                      <div className="flex flex-wrap gap-1 mt-0.5">
                       {r.banned && (
-                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
+                        <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
                           banned
                         </span>
                       )}
                       {r.email_unverified && (
                         <span
-                          className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold uppercase"
+                          className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold uppercase"
                           title="The email address was never confirmed. The account cannot solve until it is confirmed or you let it in."
                         >
                           unverified
                         </span>
                       )}
+                      </div>
                     </td>
                     <td className="px-2 py-2 capitalize">{r.role}</td>
                     <td className="px-2 py-2 capitalize">{r.tier}</td>

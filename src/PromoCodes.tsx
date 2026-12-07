@@ -12,6 +12,7 @@ type PromoRow = {
   expires_at: string;
   created_at: string;
   live: boolean;
+  revoked: boolean;
 };
 
 const fmtWhen = (iso: string) => {
@@ -46,6 +47,37 @@ export default function PromoCodes() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const toggle = async (code: string, revoke: boolean) => {
+    setErr(null);
+    setNote(null);
+    const { error } = await supabase!.rpc('owner_set_promo', { p_code: code, p_revoked: revoke });
+    if (error) setErr(error.message);
+    else {
+      setNote(revoke ? `${code} is off. Nobody can redeem it now; its history stays.` : `${code} is back on.`);
+      await load();
+    }
+  };
+
+  const remove = async (code: string, used: number) => {
+    const warn =
+      used > 0
+        ? `Delete ${code}? The code stops existing, but the ${used} redemption${used === 1 ? '' : 's'} and the points already given stay in the record.`
+        : `Delete ${code}? It stops existing. Nothing has redeemed it.`;
+    if (!window.confirm(warn)) return;
+    setErr(null);
+    setNote(null);
+    const { data, error } = await supabase!.rpc('owner_delete_promo', { p_code: code });
+    if (error) setErr(error.message);
+    else {
+      setNote(
+        Number(data) > 0
+          ? `${code} is deleted. ${data} redemption${Number(data) === 1 ? '' : 's'} kept in the record.`
+          : `${code} is deleted.`
+      );
+      await load();
+    }
+  };
 
   const create = async () => {
     const code = form.code.trim().toUpperCase();
@@ -174,6 +206,7 @@ export default function PromoCodes() {
                 <th className="text-right py-1.5 font-semibold">Used</th>
                 <th className="text-left py-1.5 font-semibold pl-4">Expires</th>
                 <th className="text-left py-1.5 font-semibold pl-4">State</th>
+                <th className="text-left py-1.5 font-semibold pl-4">Controls</th>
               </tr>
             </thead>
             <tbody>
@@ -189,15 +222,41 @@ export default function PromoCodes() {
                   </td>
                   <td className="py-1.5 pl-4 text-slate-500 dark:text-slate-400">{fmtWhen(c.expires_at)}</td>
                   <td className="py-1.5 pl-4">
-                    <span className={c.live ? 'text-emerald-600 font-semibold' : 'text-slate-400'}>
-                      {c.live ? 'live' : 'spent or expired'}
-                    </span>
+                    {c.revoked ? (
+                      <span className="text-rose-600 font-semibold">off</span>
+                    ) : (
+                      <span className={c.live ? 'text-emerald-600 font-semibold' : 'text-slate-400'}>
+                        {c.live ? 'live' : 'spent or expired'}
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-1.5 pl-4">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => void toggle(c.code, !c.revoked)}
+                        className={`px-2 py-1 rounded font-semibold border ${
+                          c.revoked
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                        }`}
+                        title={c.revoked ? 'Let this code be redeemed again.' : 'Stop this code being redeemed. History stays.'}
+                      >
+                        {c.revoked ? 'Turn on' : 'Turn off'}
+                      </button>
+                      <button
+                        onClick={() => void remove(c.code, c.used_count)}
+                        className="px-2 py-1 rounded font-semibold border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                        title="Removes the code. The redemption record and the points already given stay."
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
               {promos.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-4 text-center text-slate-500 dark:text-slate-400">
+                  <td colSpan={7} className="py-4 text-center text-slate-500 dark:text-slate-400">
                     No codes yet.
                   </td>
                 </tr>
