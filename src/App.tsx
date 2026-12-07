@@ -69,7 +69,7 @@ const DEFAULT_COURSES: Course[] = [
     name: 'Mathematics I',
     code: 'MATH 101',
     professorStyle:
-      'Always list Given and Required explicitly first. Use Leibniz notation dy/dx rather than prime notation y'. Box the final simplified answer.',
+      "Always list Given and Required explicitly first. Use Leibniz notation dy/dx rather than prime notation y'. Box the final simplified answer.",
   },
   {
     id: 'math-2',
@@ -107,7 +107,7 @@ const INITIAL_DOCS: ProfessorDoc[] = [
     courseId: 'diff-eq',
     title: 'Sheet 4 – Non-Homogeneous 2nd Order ODEs (Model Answers)',
     content:
-      'Example 1: Solve y'' + 2y' - 3y = 10 cos(3x). Given: Linear 2nd-order ODE with constant coefficients. Required: General solution y(x). Formula: y = y_c + y_p; Auxiliary eq: m^2 + 2m - 3 = 0 => (m + 3)(m - 1) = 0 => m_1 = -3, m_2 = 1. Complementary solution: y_c = c_1 e^{-3x} + c_2 e^{x}. Particular trial: y_p = A cos(3x) + B sin(3x). Differentiate and equate coefficients to get A = -1, B = 1/2. Final Answer: y(x) = c_1 e^{-3x} + c_2 e^{x} - cos(3x) + (1/2)sin(3x).',
+      "Example 1: Solve y'' + 2y' - 3y = 10 cos(3x). Given: Linear 2nd-order ODE with constant coefficients. Required: General solution y(x). Formula: y = y_c + y_p; Auxiliary eq: m^2 + 2m - 3 = 0 => (m + 3)(m - 1) = 0 => m_1 = -3, m_2 = 1. Complementary solution: y_c = c_1 e^{-3x} + c_2 e^{x}. Particular trial: y_p = A cos(3x) + B sin(3x). Differentiate and equate coefficients to get A = -1, B = 1/2. Final Answer: y(x) = c_1 e^{-3x} + c_2 e^{x} - cos(3x) + (1/2)sin(3x).",
     uploadedAt: '2026-10-14',
   },
   {
@@ -115,7 +115,7 @@ const INITIAL_DOCS: ProfessorDoc[] = [
     courseId: 'math-2',
     title: 'Lecture 7 – Integration by Parts & Trigonometric Substitution',
     content:
-      'Example: Evaluate \int x e^{2x} dx. Given: Indefinite integral of polynomial times exponential. Formula: \int u dv = uv - \int v du (LIATE rule). Let u = x => du = dx; dv = e^{2x} dx => v = (1/2)e^{2x}. Substitute: (1/2)x e^{2x} - \int (1/2)e^{2x} dx = (1/2)x e^{2x} - (1/4)e^{2x} + C.',
+      'Example: Evaluate \\int x e^{2x} dx. Given: Indefinite integral of polynomial times exponential. Formula: \\int u dv = uv - \\int v du (LIATE rule). Let u = x => du = dx; dv = e^{2x} dx => v = (1/2)e^{2x}. Substitute: (1/2)x e^{2x} - \\int (1/2)e^{2x} dx = (1/2)x e^{2x} - (1/4)e^{2x} + C.',
     uploadedAt: '2026-10-08',
   },
 ];
@@ -123,8 +123,7 @@ const INITIAL_DOCS: ProfessorDoc[] = [
 function MathText({ text }: { text: string }) {
   if (!text) return null;
   // Split on $$...$$ or $...$ and render via KaTeX
-  const parts = text.split(/(\$\$[\s\S]+?\$\$|\$[^$
-]+?\$)/g);
+  const parts = text.split(/(\$\$[\s\S]+?\$\$|\$[^$]+?\$)/g);
   return (
     <span>
       {parts.map((part, idx) => {
@@ -344,7 +343,7 @@ export default function App() {
             `Simplify the resulting expression and verify boundary/domain conditions.`,
             `Connect your Supabase Edge Function (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY) to run live Gemini/Claude RAG inference on your uploaded PDFs.`,
           ],
-          finalAnswer: `\text{Configure } \texttt{VITE\_SUPABASE\_URL} \text{ to execute live AI solving for: } ${
+          finalAnswer: `\\text{Configure } \\texttt{VITE\\_SUPABASE\\_URL} \\text{ to execute live AI solving for: } ${
             questionInput.slice(0, 60) || 'Uploaded Image'
           }`,
           additionalExplanation:
@@ -421,13 +420,10 @@ export default function App() {
       `2. Required: ${currentSolution.required}`,
       `3. Relevant Formula: ${currentSolution.relevantFormula}`,
       `4. Step-by-Step Solution:
-${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('
-')}`,
+${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}`,
       `5. Final Answer: ${currentSolution.finalAnswer}`,
       `6. Additional Explanation: ${currentSolution.additionalExplanation}`,
-    ].join('
-
-');
+    ].join('\n\n');
     navigator.clipboard.writeText(formatted);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -681,12 +677,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('
               {/* Quick LaTeX Toolbar */}
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  { label: '∫ Integral', tex: '$\int_{a}^{b} f(x)\,dx$' },
-                  { label: 'dy/dx', tex: '$\frac{dy}{dx}$' },
-                  { label: "y'' + by' + cy", tex: "$y'' + 2y' - 3y = 10\cos(3x)$" },
-                  { label: 'Matrix 2×2', tex: '$\begin{pmatrix} a & b \\ c & d \end{pmatrix}$' },
-                  { label: 'lim x→∞', tex: '$\lim_{x \to \infty}$' },
-                  { label: '∑ Series', tex: '$\sum_{n=1}^{\infty} a_n$' },
+                  { label: '∫ Integral', tex: '$\\int_{a}^{b} f(x)\\,dx$' },
+                  { label: 'dy/dx', tex: '$\\frac{dy}{dx}$' },
+                  { label: "y'' + by' + cy", tex: "$y'' + 2y' - 3y = 10\\cos(3x)$" },
+                  { label: 'Matrix 2×2', tex: '$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$' },
+                  { label: 'lim x→∞', tex: '$\\lim_{x \\to \\infty}$' },
+                  { label: '∑ Series', tex: '$\\sum_{n=1}^{\\infty} a_n$' },
                 ].map((btn) => (
                   <button
                     key={btn.label}
@@ -705,8 +701,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('
                 onChange={(e) => setQuestionInput(e.target.value)}
                 placeholder={
                   lang === 'ar'
-                    ? 'اكتب المسألة الرياضية هنا (يدعم رموز LaTeX مثل $y'' + 4y = \sin(2x)$)...'
-                    : "Enter your university math problem here (supports LaTeX like $y'' + 2y' - 3y = 10\cos(3x)$)..."
+                    ? "اكتب المسألة الرياضية هنا (يدعم رموز LaTeX مثل $y'' + 4y = \\sin(2x)$)..."
+                    : "Enter your university math problem here (supports LaTeX like $y'' + 2y' - 3y = 10\\cos(3x)$)..."
                 }
                 className="w-full p-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
               />
