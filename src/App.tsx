@@ -949,17 +949,16 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                               ? 'مسألة PDF أو مقرر تستهلك حلاً واحداً مثل سؤال نصي'
                               : 'A PDF or course problem uses one solve, same as a typed question'}
                           </span>
-                          {allowance.resetsAt && (
-                            <span className="text-slate-500">
-                              {lang === 'ar' ? 'يتجدد' : 'Resets'}{' '}
-                              {new Date(allowance.resetsAt).toLocaleString(undefined, {
-                                weekday: 'short',
-                                hour: 'numeric',
-                                minute: '2-digit',
-                              })}{' '}
-                              ({Intl.DateTimeFormat().resolvedOptions().timeZone})
-                            </span>
-                          )}
+                          <span className="text-slate-500">
+                            {allowance.resetsAt
+                              ? `${lang === 'ar' ? 'يتجدد' : 'Resets'} ${new Date(allowance.resetsAt).toLocaleString(
+                                  undefined,
+                                  { weekday: 'short', hour: 'numeric', minute: '2-digit' },
+                                )} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`
+                              : lang === 'ar'
+                                ? 'تبدأ نافذة الـ24 ساعة مع أول سؤال'
+                                : 'Your 24-hour window starts with your first question'}
+                          </span>
                         </>
                       )}
                       <span className="text-slate-500">
