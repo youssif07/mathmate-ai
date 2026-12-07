@@ -408,6 +408,16 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     tiers?: { name: string; label: string; daily_limit: number }[];
   } | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+  const [inviteCopied, setInviteCopied] = useState<boolean>(false);
+  const copyInvite = async (url: string) => {
+    try {
+      await navigator.clipboard?.writeText(url);
+    } catch (_e) {
+      // clipboard can be blocked; the link is still visible in the box
+    }
+    setInviteCopied(true);
+    window.setTimeout(() => setInviteCopied(false), 2000);
+  };
 
   // Follow-up state
   const [followUpInput, setFollowUpInput] = useState<string>('');
@@ -1194,7 +1204,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 const next = allowance.tiers
                   ?.filter((t) => t.daily_limit >= 0 && t.daily_limit > (mine?.daily_limit ?? -1))
                   .sort((a, b) => a.daily_limit - b.daily_limit)[0];
+                const inviteUrl = `${window.location.origin}${window.location.pathname}?ref=${allowance.referralCode || ''}`;
                 return (
+                  <div className="space-y-3">
                   <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/30 px-4 py-2.5">
                     <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
                       <span className="font-semibold text-indigo-800 dark:text-indigo-200 text-sm">
@@ -1238,28 +1250,40 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                               : allowance.tier}
                         {next ? ` · next tier: ${next.label}, ${next.daily_limit} a day` : ''}
                       </span>
-                      {allowance.referralCode && (
-                        <span className="text-slate-500">
-                          {lang === 'ar' ? 'لينك الدعوة: ' : 'Invite link: '}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const url = `${window.location.origin}${window.location.pathname}?ref=${allowance.referralCode}`;
-                              try {
-                                navigator.clipboard?.writeText(url);
-                              } catch (_e) {
-                                // clipboard can be blocked; the link is still in the page title
-                              }
-                            }}
-                            className="underline text-indigo-600 dark:text-indigo-300"
-                            title={`${window.location.origin}${window.location.pathname}?ref=${allowance.referralCode}`}
-                          >
-                            {lang === 'ar' ? 'انسخه (+5 لكل صديق يسجل)' : 'copy (+5 per signup)'}
-                          </button>
-                        </span>
-                      )}
                     </div>
                   </div>
+                  {allowance.referralCode && (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-5 text-center space-y-2">
+                      <div className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                        {lang === 'ar' ? 'ادعُ صديقاً إلى MathMate' : 'Invite a friend to MathMate'}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {lang === 'ar'
+                          ? 'تحصل على 5 حلول تُضاف إلى رصيدك لكل صديق يسجّل من لينكك.'
+                          : 'You get +5 solves added to your balance for every friend who signs up from your link.'}
+                      </div>
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2 max-w-xl mx-auto pt-1">
+                        <input
+                          readOnly
+                          value={inviteUrl}
+                          onFocus={(e) => e.currentTarget.select()}
+                          aria-label={lang === 'ar' ? 'لينك الدعوة' : 'Invite link'}
+                          className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono text-slate-700 dark:text-slate-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void copyInvite(inviteUrl)}
+                          className="flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                        >
+                          {inviteCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          {inviteCopied
+                            ? lang === 'ar' ? 'تم النسخ' : 'Copied'
+                            : lang === 'ar' ? 'نسخ اللينك' : 'Copy link'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
                 );
               })()}
 
