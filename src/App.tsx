@@ -1211,7 +1211,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                               : allowance.tier}
                         {next ? ` · next tier: ${next.label}, ${next.daily_limit} a day` : ''}
                       </span>
-                      {allowance.referralCode && !unlimited && (
+                      {allowance.referralCode && (
                         <span className="text-slate-500">
                           {lang === 'ar' ? 'لينك الدعوة: ' : 'Invite link: '}
                           <button
