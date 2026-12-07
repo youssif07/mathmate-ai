@@ -161,9 +161,14 @@ export default function AuthGate({ children }: AuthGateProps) {
           <div>
             <div className="text-base font-bold text-slate-900 dark:text-slate-100">MathMate AI</div>
             <div className="text-[11px] text-slate-500">Professor-Style Math Tutor</div>
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">{CREDIT.en}</div>
-            <div className="text-[10px] text-slate-400 dark:text-slate-500" dir="rtl">{CREDIT.ar}</div>
           </div>
+        </div>
+
+        <div className="mt-3 space-y-0.5">
+          <p className="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500">{CREDIT.en}</p>
+          <p className="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500" dir="rtl">
+            {CREDIT.ar}
+          </p>
         </div>
 
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-4 mb-4">
