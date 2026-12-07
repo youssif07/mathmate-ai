@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma } from 'lucide-react';
-import { CREDIT } from './credit';
+import { CREDIT, CREDIT_SHORT } from './credit';
 
 interface AuthGateProps {
   children: (props: { email: string; role: string; roleReady?: boolean; signOut: () => Promise<void> }) => React.ReactNode;
@@ -164,10 +164,10 @@ export default function AuthGate({ children }: AuthGateProps) {
           </div>
         </div>
 
-        <div className="mt-3 space-y-0.5">
-          <p className="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500">{CREDIT.en}</p>
+        <div className="mt-3 space-y-0.5 text-center">
+          <p className="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500">{CREDIT_SHORT.en}</p>
           <p className="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500" dir="rtl">
-            {CREDIT.ar}
+            {CREDIT_SHORT.ar}
           </p>
         </div>
 
