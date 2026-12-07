@@ -1043,7 +1043,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
   const staffViewer = canProfessorKB || isAdmin;
   const uniScopeId = staffViewer ? uniPick || myUni?.id || courses[0]?.universityId || uniList[0]?.id || '' : myUni?.id || '';
   const uniScopedCourses = uniScopeId ? courses.filter((c) => c.universityId === uniScopeId) : [];
-  const coursesForView = uniScopedCourses.length ? uniScopedCourses : courses;
+  // Staff keep something on screen for every university; a student only ever sees their own.
+  const coursesForView = staffViewer ? (uniScopedCourses.length ? uniScopedCourses : courses) : uniScopedCourses;
   const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
 
   return (
@@ -1887,7 +1888,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     : lang === 'ar'
                       ? 'لم يتم التعرف على جامعتك من بريدك بعد'
                       : 'Your university is not matched from your email yet'}
-                  {!uniScopedCourses.length && courses.length > 0 && (
+                  {staffViewer && !uniScopedCourses.length && courses.length > 0 && (
                     <span className="ms-1">
                       {lang === 'ar'
                         ? '· لا توجد مقررات لهذه الجامعة بعد، فالمعروض المقررات المحمّلة حالياً'
@@ -1912,6 +1913,17 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {!coursesForView.length && (
+                <div className="md:col-span-2 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-600 dark:text-slate-300">
+                  {myUni
+                    ? lang === 'ar'
+                      ? `لا توجد مقررات لجامعة ${uniScopeName} بعد.`
+                      : `No courses for ${uniScopeName} yet.`
+                    : lang === 'ar'
+                      ? 'لم نتمكن من مطابقة بريدك بجامعة بعد. اطلب من صاحب الموقع إضافة جامعتك ونطاق بريدها، ثم أعد تحميل الصفحة.'
+                      : 'We could not match your email to a university yet. Ask the site owner to add your university and its email domain, then reload.'}
+                </div>
+              )}
               {coursesForView.map((course) => {
                 const count = sheetCounts[course.id] ?? 0;
                 return (
