@@ -79,16 +79,30 @@ export default function AdminUsers({ role }: { role: string }) {
   };
 
   const setLimit = (r: Row) => {
-    const raw = (draft[r.user_id] ?? '').trim();
-    const n = Number(raw);
-    if (!raw || !Number.isFinite(n)) {
-      setErr('Enter a whole number for the daily limit.');
+    const raw = (draft[r.user_id] ?? '').trim().toLowerCase();
+    if (!raw) {
+      setErr('Enter a daily limit, or the word "unlimited".');
       return;
+    }
+    const unlimited = raw === 'unlimited' || raw === 'none' || raw === 'no limit' || raw === '∞';
+    const n = Number(raw);
+    if (!unlimited && !Number.isFinite(n)) {
+      setErr('Enter a whole number for the daily limit, or the word "unlimited".');
+      return;
+    }
+    const value = unlimited ? -1 : Math.trunc(n);
+    // Zero is a real setting (it pauses someone), but it is never what an admin means to do quietly.
+    if (value === 0) {
+      if (!window.confirm(`Set ${r.email}'s daily limit to 0? They cannot solve anything at all until you raise it again.`)) return;
+    } else if (value > 1000) {
+      if (!window.confirm(`${value} solves a day is more than the whole site can serve. Set it anyway?`)) return;
     }
     void run(
       r.user_id + ':limit',
-      () => supabase!.rpc('admin_set_limit', { target_user: r.user_id, new_limit: Math.trunc(n) }),
-      `Daily limit for ${r.email} set to ${Math.trunc(n)}. It applies to their next question.`
+      () => supabase!.rpc('admin_set_limit', { target_user: r.user_id, new_limit: value }),
+      value < 0
+        ? `Daily limit for ${r.email} removed: unlimited solves.`
+        : `Daily limit for ${r.email} set to ${value}. It applies to their next question.`
     );
   };
 
@@ -302,8 +316,8 @@ export default function AdminUsers({ role }: { role: string }) {
                         <input
                           value={draft[r.user_id] ?? ''}
                           onChange={(e) => setDraft((d) => ({ ...d, [r.user_id]: e.target.value }))}
-                          placeholder="limit"
-                          inputMode="numeric"
+                          placeholder="limit / unlimited"
+                          inputMode="text"
                           className="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
                         <button

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import katex from 'katex';
 import * as pdfjsLib from 'pdfjs-dist';
 import {
@@ -293,7 +293,14 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   const [detected, setDetected] = useState<{ index: number; label: string; text: string }[]>([]);
   const [selectedProblems, setSelectedProblems] = useState<Set<number>>(new Set());
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
-  const [allowance, setAllowance] = useState<{ remaining: number; limit: number; resetsAt: string } | null>(null);
+  const [allowance, setAllowance] = useState<{
+    remaining: number;
+    limit: number;
+    resetsAt: string;
+    tier?: string;
+    role?: string;
+    tiers?: { name: string; label: string; daily_limit: number }[];
+  } | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
   // Follow-up state
@@ -551,25 +558,34 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
         solveTimerRef.current = null;
       }
       setIsSolving(false);
+      loadAllowance();
     }
   };
 
 
-  // The allowance is read from the server so the student sees it before a multi-problem run starts.
-  useEffect(() => {
-    let cancelled = false;
+  // The allowance comes from the server (the same checkUsage the solve gate enforces), so the
+  // number on screen is the number that decides the next question, not a second calculation.
+  const loadAllowance = useCallback(() => {
     if (!isSupabaseConfigured || !supabase) return;
     invokeSolve({ mode: 'usage' })
       .then((u) => {
-        if (!cancelled && u && typeof u.remaining === 'number') {
-          setAllowance({ remaining: u.remaining, limit: u.limit, resetsAt: u.resetsAt });
+        if (u && typeof u.remaining === 'number') {
+          setAllowance({
+            remaining: u.remaining,
+            limit: u.limit,
+            resetsAt: u.resetsAt,
+            tier: u.tier,
+            role: u.role,
+            tiers: Array.isArray(u.tiers) ? u.tiers : undefined,
+          });
         }
       })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [userEmail]);
+  }, []);
+
+  useEffect(() => {
+    loadAllowance();
+  }, [userEmail, loadAllowance]);
 
   // Solves each selected problem as its own request, so one failure cannot take the rest down.
   const runBatch = async () => {
@@ -909,6 +925,58 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {activeTab === 'solver' && (
           <div className="space-y-6">
             <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 no-print">
+              {allowance && (() => {
+                const unlimited = allowance.limit < 0;
+                const left = Math.max(0, allowance.remaining);
+                const mine = allowance.tiers?.find((t) => t.name === allowance.tier);
+                const next = allowance.tiers
+                  ?.filter((t) => t.daily_limit >= 0 && t.daily_limit > (mine?.daily_limit ?? -1))
+                  .sort((a, b) => a.daily_limit - b.daily_limit)[0];
+                return (
+                  <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/30 px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+                      <span className="font-semibold text-indigo-800 dark:text-indigo-200 text-sm">
+                        {unlimited
+                          ? lang === 'ar' ? 'حلول غير محدودة' : 'Unlimited solves'
+                          : lang === 'ar'
+                            ? `${left} من ${allowance.limit} متبقية اليوم`
+                            : `${left} of ${allowance.limit} solves left today`}
+                      </span>
+                      {!unlimited && (
+                        <>
+                          <span className="text-slate-600 dark:text-slate-300">
+                            {lang === 'ar'
+                              ? 'مسألة PDF أو مقرر تستهلك حلاً واحداً مثل سؤال نصي'
+                              : 'A PDF or course problem uses one solve, same as a typed question'}
+                          </span>
+                          {allowance.resetsAt && (
+                            <span className="text-slate-500">
+                              {lang === 'ar' ? 'يتجدد' : 'Resets'}{' '}
+                              {new Date(allowance.resetsAt).toLocaleString(undefined, {
+                                weekday: 'short',
+                                hour: 'numeric',
+                                minute: '2-digit',
+                              })}{' '}
+                              ({Intl.DateTimeFormat().resolvedOptions().timeZone})
+                            </span>
+                          )}
+                        </>
+                      )}
+                      <span className="text-slate-500">
+                        {mine
+                          ? `${mine.label}${unlimited ? '' : ` · ${mine.daily_limit} a day`}`
+                          : allowance.role === 'professor'
+                            ? 'Professor'
+                            : allowance.role === 'admin'
+                              ? 'Admin'
+                              : allowance.tier}
+                        {next ? ` · next tier: ${next.label}, ${next.daily_limit} a day` : ''}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-bold">
@@ -1025,8 +1093,14 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     <span className="text-[11px] text-slate-500">
                       {allowance
                         ? allowance.limit < 0
-                          ? 'Unlimited solves'
-                          : `${Math.max(0, allowance.remaining)} of ${allowance.limit} solves left today`
+                          ? 'Unlimited solves: the whole file can run'
+                          : (() => {
+                              const room = Math.max(0, allowance.remaining);
+                              const willRun = Math.min(room, detected.length);
+                              return willRun < detected.length
+                                ? `You have ${room} solve${room === 1 ? '' : 's'} left, so ${willRun} of these ${detected.length} would run now`
+                                : `Your ${room} remaining solve${room === 1 ? '' : 's'} cover all ${detected.length}`;
+                            })()
                         : ''}
                     </span>
                   </div>
