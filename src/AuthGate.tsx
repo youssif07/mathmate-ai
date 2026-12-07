@@ -3,7 +3,7 @@ import { supabase, isSupabaseConfigured } from './lib/supabase';
 import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma } from 'lucide-react';
 
 interface AuthGateProps {
-  children: (props: { email: string; role: string; signOut: () => Promise<void> }) => React.ReactNode;
+  children: (props: { email: string; role: string; roleReady?: boolean; signOut: () => Promise<void> }) => React.ReactNode;
 }
 
 /**
@@ -15,6 +15,8 @@ export default function AuthGate({ children }: AuthGateProps) {
   const [role, setRole] = useState<string>('student');
   // A visitor can try two solves before making an account; the server counts them.
   const [guest, setGuest] = useState(false);
+  // False until the database has answered with the role, so a deep link is not judged too early.
+  const [roleReady, setRoleReady] = useState(false);
   const [checking, setChecking] = useState(true);
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
@@ -50,6 +52,7 @@ export default function AuthGate({ children }: AuthGateProps) {
     let cancelled = false;
     if (!supabase || !session?.user?.id) {
       setRole('student');
+      setRoleReady(true);
       return;
     }
     supabase
@@ -58,7 +61,10 @@ export default function AuthGate({ children }: AuthGateProps) {
       .eq('user_id', session.user.id)
       .maybeSingle()
       .then(({ data }) => {
-        if (!cancelled) setRole((data as any)?.role || 'student');
+        if (!cancelled) {
+          setRole((data as any)?.role || 'student');
+          setRoleReady(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -125,7 +131,7 @@ export default function AuthGate({ children }: AuthGateProps) {
   }
 
   if (session) {
-    return <>{children({ email: session.user?.email || '', role, signOut })}</>;
+    return <>{children({ email: session.user?.email || '', role, roleReady, signOut })}</>;
   }
 
   return (

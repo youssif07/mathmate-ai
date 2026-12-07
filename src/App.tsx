@@ -287,7 +287,7 @@ const tabFromHash = (): Tab => {
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
 };
 
-export default function App({ userEmail = '', onSignOut, role = 'student' }: { userEmail?: string; onSignOut?: () => void; role?: string } = {}) {
+export default function App({ userEmail = '', onSignOut, role = 'student', roleReady = true }: { userEmail?: string; onSignOut?: () => void; role?: string; roleReady?: boolean } = {}) {
   // The same explicit order the server enforces: owner > admin > professor > student. The tabs
   // below are only a courtesy; every action behind them is refused server-side by role rank.
   const ROLE_RANK_UI: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
@@ -326,11 +326,14 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
 
   // A page someone may not see is never reached by typing its address: the guard sends them back.
   useEffect(() => {
+    // Wait for the real role before judging a page: a deep link to Users must not be bounced
+    // to the solver just because the profile query has not answered yet.
+    if (!roleReady) return;
     const needsOwner = activeTab === 'admins' || activeTab === 'promos' || activeTab === 'models';
     if ((activeTab === 'users' && !isAdmin) || (needsOwner && !isOwner) || (activeTab === 'admin' && !canProfessorKB)) {
       setActiveTab('solver');
     }
-  }, [activeTab, isAdmin, isOwner, canProfessorKB]);
+  }, [activeTab, isAdmin, isOwner, canProfessorKB, roleReady]);
 
   // Keep the address bar in step with the page, and follow the back/forward buttons.
   useEffect(() => {
