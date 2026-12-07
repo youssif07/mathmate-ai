@@ -229,7 +229,8 @@ function MathText({ text }: { text: string }) {
   );
 }
 
-export default function App({ userEmail = '', onSignOut }: { userEmail?: string; onSignOut?: () => void } = {}) {
+export default function App({ userEmail = '', onSignOut, role = 'student' }: { userEmail?: string; onSignOut?: () => void; role?: string } = {}) {
+  const isStaff = role === 'professor' || role === 'admin';
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin'>('solver');
@@ -665,7 +666,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'solver', icon: Calculator, labelEn: 'AI Math Solver', labelAr: 'حلّال المسائل الذكي' },
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
-            ].map((item) => {
+            ]
+              .filter((item) => item.id !== 'admin' || isStaff)
+              .map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
@@ -1222,7 +1225,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         )}
 
         {/* PROTECTED ADMIN DASHBOARD */}
-        {activeTab === 'admin' && (
+        {activeTab === 'admin' && isStaff && (
           <div className="space-y-6">
             {!isAdminUnlocked ? (
               <div className="max-w-md mx-auto bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-4">

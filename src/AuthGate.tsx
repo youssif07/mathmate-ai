@@ -3,7 +3,7 @@ import { supabase, isSupabaseConfigured } from './lib/supabase';
 import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma } from 'lucide-react';
 
 interface AuthGateProps {
-  children: (props: { email: string; signOut: () => Promise<void> }) => React.ReactNode;
+  children: (props: { email: string; role: string; signOut: () => Promise<void> }) => React.ReactNode;
 }
 
 /**
@@ -12,6 +12,7 @@ interface AuthGateProps {
  */
 export default function AuthGate({ children }: AuthGateProps) {
   const [session, setSession] = useState<any>(null);
+  const [role, setRole] = useState<string>('student');
   const [checking, setChecking] = useState(true);
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
@@ -32,6 +33,26 @@ export default function AuthGate({ children }: AuthGateProps) {
     const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
     return () => sub.subscription.unsubscribe();
   }, []);
+
+  // The role comes from the database, and the server enforces it too: hiding a link is not access control.
+  useEffect(() => {
+    let cancelled = false;
+    if (!supabase || !session?.user?.id) {
+      setRole('student');
+      return;
+    }
+    supabase
+      .from('profiles')
+      .select('role')
+      .eq('user_id', session.user.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!cancelled) setRole((data as any)?.role || 'student');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user?.id]);
 
   const signOut = async () => {
     if (!supabase) return;
@@ -75,7 +96,7 @@ export default function AuthGate({ children }: AuthGateProps) {
 
   if (!isSupabaseConfigured) {
     // No backend configured: the app runs its local preview mode as before.
-    return <>{children({ email: '', signOut: async () => {} })}</>;
+    return <>{children({ email: '', role: 'student', signOut: async () => {} })}</>;
   }
 
   if (checking) {
@@ -87,7 +108,7 @@ export default function AuthGate({ children }: AuthGateProps) {
   }
 
   if (session) {
-    return <>{children({ email: session.user?.email || '', signOut })}</>;
+    return <>{children({ email: session.user?.email || '', role, signOut })}</>;
   }
 
   return (
