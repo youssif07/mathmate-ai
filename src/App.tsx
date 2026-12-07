@@ -381,6 +381,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     resetsAt: string;
     tier?: string;
     role?: string;
+    balance?: number;
+    referralCode?: string;
     tiers?: { name: string; label: string; daily_limit: number }[];
   } | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
@@ -725,6 +727,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
             resetsAt: u.resetsAt,
             tier: u.tier,
             role: u.role,
+            balance: typeof u.balance === 'number' ? u.balance : undefined,
+            referralCode: typeof u.referralCode === 'string' ? u.referralCode : undefined,
             tiers: Array.isArray(u.tiers) ? u.tiers : undefined,
           });
         }
@@ -735,6 +739,37 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   useEffect(() => {
     loadAllowance();
   }, [userEmail, loadAllowance]);
+
+  // An invite link carries ?ref=code. Remember it until there is an account to credit, then claim
+  // it exactly once; the server refuses a second claim from the same account.
+  useEffect(() => {
+    try {
+      const ref = new URLSearchParams(window.location.search).get('ref');
+      if (ref) localStorage.setItem('mathmate_ref', ref.trim().toLowerCase());
+    } catch (_e) {
+      // storage can be unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!userEmail || !isSupabaseConfigured) return;
+    let code = '';
+    try {
+      code = localStorage.getItem('mathmate_ref') || '';
+    } catch (_e) {
+      code = '';
+    }
+    if (!code) return;
+    invokeSolve({ mode: 'claim_referral', code })
+      .then(() => {
+        try {
+          localStorage.removeItem('mathmate_ref');
+        } catch (_e) {
+          // nothing to clean up
+        }
+      })
+      .catch(() => {});
+  }, [userEmail]);
 
   // Solves each selected problem as its own request, so one failure cannot take the rest down.
   const runBatch = async () => {
@@ -1139,8 +1174,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                         {unlimited
                           ? lang === 'ar' ? 'حلول غير محدودة' : 'Unlimited solves'
                           : lang === 'ar'
-                            ? `${left} من ${allowance.limit} متبقية اليوم`
-                            : `${left} of ${allowance.limit} solves left today`}
+                            ? `${left} مسألة متبقية`
+                            : `${left} solves left`}
                       </span>
                       {!unlimited && (
                         <>
@@ -1176,6 +1211,26 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                               : allowance.tier}
                         {next ? ` · next tier: ${next.label}, ${next.daily_limit} a day` : ''}
                       </span>
+                      {allowance.referralCode && !unlimited && (
+                        <span className="text-slate-500">
+                          {lang === 'ar' ? 'لينك الدعوة: ' : 'Invite link: '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const url = `${window.location.origin}${window.location.pathname}?ref=${allowance.referralCode}`;
+                              try {
+                                navigator.clipboard?.writeText(url);
+                              } catch (_e) {
+                                // clipboard can be blocked; the link is still in the page title
+                              }
+                            }}
+                            className="underline text-indigo-600 dark:text-indigo-300"
+                            title={`${window.location.origin}${window.location.pathname}?ref=${allowance.referralCode}`}
+                          >
+                            {lang === 'ar' ? 'انسخه (+5 لكل صديق يسجل)' : 'copy (+5 per signup)'}
+                          </button>
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
