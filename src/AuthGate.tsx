@@ -54,24 +54,34 @@ export default function AuthGate({ children }: AuthGateProps) {
       setRole('student');
       return;
     }
-    supabase
-      .from('profiles')
-      .select('role')
-      .eq('user_id', session.user.id)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (!cancelled) {
-          setRole((data as any)?.role || 'student');
-          setRoleReady(true);
+    // On a fresh reload the session token may still be settling, so a profile read can come back
+    // empty for a moment. Ask a few times before judging the role, and never judge before an answer.
+    (async () => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const { data } = await supabase
+            .from('profiles')
+            .select('role')
+            .eq('user_id', session.user.id)
+            .maybeSingle();
+          if (cancelled) return;
+          const found = (data as any)?.role;
+          if (found) {
+            setRole(found);
+            setRoleReady(true);
+            return;
+          }
+        } catch {
+          // fall through to the retry
         }
-      })
-      .catch(() => {
-        // If the role cannot be read, do not leave the guard asleep: fall back to the lowest role.
-        if (!cancelled) {
-          setRole('student');
-          setRoleReady(true);
-        }
-      });
+        if (cancelled) return;
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      if (!cancelled) {
+        setRole('student');
+        setRoleReady(true);
+      }
+    })();
     return () => {
       cancelled = true;
     };
