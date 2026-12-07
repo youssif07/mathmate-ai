@@ -6,7 +6,6 @@ import {
   Calculator,
   Upload,
   FileText,
-  Image as ImageIcon,
   ShieldCheck,
   Send,
   Copy,
@@ -284,7 +283,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(OPEN_MATH_ID);
   const [questionInput, setQuestionInput] = useState<string>('');
-  const [uploadedImageBase64, setUploadedImageBase64] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isSolving, setIsSolving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -312,7 +310,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
   const [newCourseCode, setNewCourseCode] = useState<string>('');
   const [isUploadingDoc, setIsUploadingDoc] = useState<boolean>(false);
 
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
   // Guards against a late response landing after a newer solve (or after the timeout).
   const solveRequestRef = useRef(0);
   const solveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -390,17 +387,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
     return extracted.trim();
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadedFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      setUploadedImageBase64(reader.result as string);
-    };
-    reader.readAsDataURL(file);
-  };
-
   const handleStudentPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -410,8 +396,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
       if (text.length < 20) {
         setErrorMsg(
           lang === 'ar'
-            ? 'ملف PDF ممسوح ضوئياً كصورة. يرجى رفع صورة واضحة للسؤال لتشغيل التعرف البصري على المعادلات (OCR).'
-            : 'This PDF appears to be a scanned image without selectable text. Please upload a screenshot/photo of the exercise for Vision OCR.'
+            ? 'هذا الملف ممسوح ضوئياً بلا نص قابل للتحديد، لذلك لا يمكن قراءته. استخدم ملف PDF بنص قابل للتحديد أو الصق السؤال كنص.'
+            : 'This PDF is a scan with no selectable text, so it cannot be read. Use a PDF with selectable text, or paste the problem as text.'
         );
       } else {
         const split = splitProblems(text, { max: 10 });
@@ -459,11 +445,11 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
 
   const handleSolve = async (overrideQuestion?: string) => {
     const question = (overrideQuestion ?? questionInput).trim();
-    if (!question.trim() && !uploadedImageBase64) {
+    if (!question.trim()) {
       setErrorMsg(
         lang === 'ar'
-          ? 'يرجى إدخال سؤال رياضي أو رفع صورة / ملف PDF أولاً.'
-          : 'Please enter a mathematical question or upload an image/PDF first.'
+          ? 'يرجى إدخال سؤال رياضي أو رفع ملف PDF أولاً.'
+          : 'Please enter a mathematical question or upload a PDF first.'
       );
       return;
     }
@@ -482,7 +468,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student' }: { u
             course: activeCourse,
             openMath: isOpenMath,
             question: question,
-            imageBase64: uploadedImageBase64,
             references: matchedDocs,
             language: lang,
         });
@@ -1016,7 +1001,6 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   <button
                     onClick={() => {
                       setUploadedFileName(null);
-                      setUploadedImageBase64(null);
                     }}
                     className="underline font-semibold"
                   >
@@ -1099,22 +1083,6 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <div className="flex items-center gap-2">
-                  <input
-                    ref={imageInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleImageUpload}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => imageInputRef.current?.click()}
-                    className="flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
-                  >
-                    <ImageIcon className="w-4 h-4 text-indigo-600" />
-                    <span>{lang === 'ar' ? 'رفع صورة سؤال (OCR)' : 'Upload Image (OCR)'}</span>
-                  </button>
-
                   <input
                     ref={pdfInputRef}
                     type="file"
@@ -1439,7 +1407,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       ref={adminUploadRef}
                       type="file"
                       multiple
-                      accept="application/pdf,image/*"
+                      accept="application/pdf"
                       onChange={handleAdminUploadDocs}
                       className="hidden"
                     />
