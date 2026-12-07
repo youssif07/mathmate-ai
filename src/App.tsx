@@ -24,6 +24,7 @@ import {
   Lock,
   Unlock,
   LayoutDashboard,
+  LogOut,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 
@@ -225,7 +226,7 @@ function MathText({ text }: { text: string }) {
   );
 }
 
-export default function App() {
+export default function App({ userEmail = '', onSignOut }: { userEmail?: string; onSignOut?: () => void } = {}) {
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'solver' | 'courses' | 'admin'>('solver');
@@ -684,6 +685,23 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
             })}
           </nav>
         </div>
+
+        {userEmail && (
+          <div className="mt-6 flex items-center justify-between gap-2 text-xs px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/60">
+            <span className="truncate text-slate-600 dark:text-slate-300" title={userEmail}>
+              {userEmail}
+            </span>
+            <button
+              onClick={() => {
+                void onSignOut?.();
+              }}
+              className="flex items-center gap-1 shrink-0 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              {lang === 'ar' ? 'خروج' : 'Sign out'}
+            </button>
+          </div>
+        )}
 
         <div className="mt-8 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex items-center justify-between text-xs px-2">

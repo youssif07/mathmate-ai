@@ -1,0 +1,175 @@
+import React, { useEffect, useState } from 'react';
+import { supabase, isSupabaseConfigured } from './lib/supabase';
+import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma } from 'lucide-react';
+
+interface AuthGateProps {
+  children: (props: { email: string; signOut: () => Promise<void> }) => React.ReactNode;
+}
+
+/**
+ * Wraps the app: shows a sign-in screen until Supabase Auth has a session, then hands the
+ * signed-in email to the app so it can show who is using it and offer a sign-out.
+ */
+export default function AuthGate({ children }: AuthGateProps) {
+  const [session, setSession] = useState<any>(null);
+  const [checking, setChecking] = useState(true);
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!supabase) {
+      setChecking(false);
+      return;
+    }
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setChecking(false);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  const signOut = async () => {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setSession(null);
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      if (mode === 'signup') {
+        const { data, error: signUpError } = await supabase.auth.signUp({ email: email.trim(), password });
+        if (signUpError) throw signUpError;
+        if (!data.session) {
+          setNotice('Account created. Check your email to confirm, then sign in.');
+          setMode('login');
+        }
+      } else {
+        const { error: signInError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+        if (signInError) throw signInError;
+      }
+    } catch (err: any) {
+      const raw = String(err?.message || err);
+      setError(
+        /invalid login credentials/i.test(raw)
+          ? 'That email and password do not match an account.'
+          : /already registered|already exists/i.test(raw)
+          ? 'That email already has an account. Sign in instead.'
+          : /password/i.test(raw)
+          ? raw
+          : 'Could not sign you in right now. Try again in a moment.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!isSupabaseConfigured) {
+    // No backend configured: the app runs its local preview mode as before.
+    return <>{children({ email: '', signOut: async () => {} })}</>;
+  }
+
+  if (checking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950">
+        <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
+      </div>
+    );
+  }
+
+  if (session) {
+    return <>{children({ email: session.user?.email || '', signOut })}</>;
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950 px-4">
+      <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-6">
+        <div className="flex items-center gap-2 mb-1">
+          <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center">
+            <Sigma className="w-5 h-5 text-white" />
+          </div>
+          <div>
+            <div className="text-base font-bold text-slate-900 dark:text-slate-100">MathMate AI</div>
+            <div className="text-[11px] text-slate-500">Professor-Style Math Tutor</div>
+          </div>
+        </div>
+
+        <p className="text-sm text-slate-600 dark:text-slate-400 mt-4 mb-4">
+          {mode === 'login' ? 'Sign in to use the solver.' : 'Create an account to use the solver.'}
+        </p>
+
+        <form onSubmit={submit} className="space-y-3">
+          <label className="block">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Email</span>
+            <div className="mt-1 flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2">
+              <Mail className="w-4 h-4 text-slate-400" />
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
+                placeholder="you@university.edu"
+              />
+            </div>
+          </label>
+          <label className="block">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Password</span>
+            <div className="mt-1 flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2">
+              <Lock className="w-4 h-4 text-slate-400" />
+              <input
+                type="password"
+                required
+                minLength={6}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
+                placeholder="At least 6 characters"
+              />
+            </div>
+          </label>
+
+          {error && (
+            <div className="flex items-start gap-2 text-xs text-red-600 dark:text-red-400">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+          {notice && <div className="text-xs text-emerald-600 dark:text-emerald-400">{notice}</div>}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full rounded-xl bg-indigo-600 text-white text-sm font-semibold py-2.5 hover:bg-indigo-700 disabled:opacity-60 flex items-center justify-center gap-2"
+          >
+            {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+            {mode === 'login' ? 'Sign in' : 'Create account'}
+          </button>
+        </form>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMode(mode === 'login' ? 'signup' : 'login');
+            setError(null);
+            setNotice(null);
+          }}
+          className="mt-3 w-full text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+        >
+          {mode === 'login' ? 'No account yet? Create one' : 'Already have an account? Sign in'}
+        </button>
+      </div>
+    </div>
+  );
+}
