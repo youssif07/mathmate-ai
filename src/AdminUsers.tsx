@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, useCallback } from 'react';
 import { RefreshCw, ShieldCheck, Users, KeyRound, Copy, Check, Ban, Activity } from 'lucide-react';
-import { invokeSolve, supabase } from './lib/supabase';
+import { invokeSolve, invokeStaff, supabase } from './lib/supabase';
 
 type Row = {
   user_id: string;
@@ -525,34 +525,30 @@ export default function AdminUsers({ role }: { role: string }) {
                         >
                           Reset today
                         </button>
-                        <button
-                          onClick={() =>
-                            void run(
-                              'unv:' + r.user_id,
-                              () =>
-                                supabase!.rpc('staff_allow_unverified', {
-                                  p_user_id: r.user_id,
-                                  p_allow: !r.allow_unverified,
-                                }),
-                              r.allow_unverified
-                                ? `${r.email} is back to needing a confirmed email.`
-                                : `${r.email} can now sign in and solve without confirming the email.`
-                            )
-                          }
-                          disabled={busy === 'unv:' + r.user_id}
-                          title={
-                            r.allow_unverified
-                              ? 'Undo the let-in: this account goes back to needing a confirmed email.'
-                              : 'Lets this account sign in and solve even though the email was never confirmed.'
-                          }
-                          className={`px-2 py-1 rounded border font-semibold disabled:opacity-50 ${
-                            r.allow_unverified
-                              ? 'bg-emerald-600 text-white border-emerald-600'
-                              : 'border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300'
-                          }`}
-                        >
-                          {r.allow_unverified ? 'Undo let-in' : 'Let in'}
-                        </button>
+                        {r.email_unverified && (
+                          <button
+                            onClick={() =>
+                              void run(
+                                'unv:' + r.user_id,
+                                () => invokeStaff({ action: 'confirm_email', user_id: r.user_id }),
+                                `${r.email} is confirmed now and can sign in. The audit log records that you let it in.`
+                              )
+                            }
+                            disabled={busy === 'unv:' + r.user_id}
+                            title="Confirms this address for them, so the account can sign in without the email link. One way: it cannot be un-confirmed."
+                            className="px-2 py-1 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 font-semibold disabled:opacity-50"
+                          >
+                            Let in
+                          </button>
+                        )}
+                        {r.allow_unverified && (
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase"
+                            title="An owner or admin confirmed this address by hand instead of the user clicking the link."
+                          >
+                            let in by staff
+                          </span>
+                        )}
                         <button
                           onClick={() => void resetPassword(r)}
                           disabled={busy === r.user_id + ':reset-pass'}

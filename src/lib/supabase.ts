@@ -85,3 +85,32 @@ export const invokeSolve = async (body: unknown, opts?: { anonymous?: boolean })
   }
   return payload;
 };
+
+/**
+ * Calls the staff-account function with the signed-in user's token. Owner and admin actions that
+ * need the auth layer (confirming an unconfirmed account) go through here, never through the browser
+ * with a role the browser chose.
+ */
+export const invokeStaff = async (body: unknown): Promise<any> => {
+  if (!supabase) throw new Error('Backend is not configured.');
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token || '';
+  if (!token) throw new Error(SESSION_EXPIRED_MESSAGE);
+  const res = await fetch(`${supabaseUrl}/functions/v1/staff-account`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: supabaseAnonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  let payload: any = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (!res.ok) throw new Error(payload?.error || `The request returned ${res.status}.`);
+  return payload;
+};
