@@ -7,7 +7,9 @@ import './index.css';
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AuthGate>
-      {({ email, role, signOut }) => <App userEmail={email} role={role} onSignOut={signOut} />}
+      {({ email, role, roleReady, signOut }) => (
+        <App userEmail={email} role={role} roleReady={roleReady} onSignOut={signOut} />
+      )}
     </AuthGate>
   </React.StrictMode>
 );

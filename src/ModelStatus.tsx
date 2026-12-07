@@ -61,6 +61,7 @@ type Upstream = {
     router_course_solves: number | null;
   };
   upstream_exhausted: boolean;
+  capacity?: { remaining_today: number; serving: { label: string; remaining: number }[] };
 };
 
 const ago = (iso: string): string => {
@@ -284,19 +285,31 @@ export default function ModelStatus() {
           </div>
 
           <p className="text-[11px] text-slate-500">
-            Total left today from Google and OpenRouter: {n(upstream.remaining.today_text_solves)} solves. A text
-            question and a course or PDF problem draw on that same pool, so those numbers are the same pool read two
-            ways. Groq, Cohere, Cloudflare and the Horde are metered per model instead, and each row below carries its
-            own allowance. The router budget is separate and runs on tokens for the whole month.
+            Left today across every lane with a hard cap: {n(upstream.capacity?.remaining_today ?? 0)} solves. Google
+            and OpenRouter share one pool, {n(upstream.remaining.today_text_solves)} left of it, and Groq, Cloudflare
+            and Cohere each carry their own allowance in the table below. The router budget is separate and runs on
+            tokens for the whole month.
           </p>
 
-          {upstream.upstream_exhausted && (
+          {upstream.upstream_exhausted ? (
             <div className="flex items-start gap-2 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Gemini and OpenRouter are both out for today. New solves depend on FreeLLMAPI and AI Horde only.
+                Every lane with a daily or monthly cap is out. Only the uncapped lanes can answer now, Kilo Gateway and
+                AI Horde, and they may be slow or fail.
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {n(upstream.capacity?.remaining_today ?? 0)} solves left today from the lanes that can answer
+                {upstream.capacity?.serving?.length
+                  ? ': ' + upstream.capacity.serving.map((s) => s.label + ' (' + n(s.remaining) + ')').join(', ')
+                  : ''}
+                .{' '}
                 {!upstream.freellmapi.reachable &&
-                  ' Start the FreeLLMAPI window now, or solves will be slow and may fail.'}
+                  'The FreeLLMAPI router lane is down; none of the number above depends on it.'}
               </span>
             </div>
           )}
