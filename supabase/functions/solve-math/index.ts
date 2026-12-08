@@ -209,12 +209,18 @@ const CHAIN_BUDGET_MS = 80000;
 const MIN_ATTEMPT_MS = 6000;
 // The app gives up on a solve at 100s. A second pass over the chain has to fit inside what is left of
 // that, so it gets a short budget of its own and is skipped outright when the first pass used it all.
-const SOLVE_DEADLINE_MS = 95000;
+const SOLVE_DEADLINE_MS = 90000;
 // The deadline governs, not a pass count: a slow success beats a fast failure. The pass count is
 // only a safety net against a loop that somehow never sleeps, and the gap between passes is what
 // the provider itself asks for.
 const MAX_CHAIN_PASSES = 40;
 const PASS_BACKOFF_MS = 2000;
+// One finished solve starts a cooldown before the same account may ask again, so one student cannot
+// hold a lane with a burst of questions while others wait. Enforced here, not in the browser.
+const SOLVE_COOLDOWN_SECONDS = 60;
+// Accounts that are never paced. The role in profiles covers these and anyone promoted later; the
+// email list covers an account that signs in before its role is set.
+const OWNER_EMAILS = ['youssif20077@gmail.com', 'youssifsalama019@gmail.com'];
 // Providers say how long to wait in their own words ("Please try again in 12.5s"). Sleeping exactly
 // that long is the difference between a student served at 40s and an error at 24s.
 const RETRY_HINT_RE = /(?:try again|retry) in ([0-9]+(?:\.[0-9]+)?)\s*(ms|milliseconds?|s|secs?|seconds?)/i;
@@ -1500,10 +1506,10 @@ Deno.serve(async (req) => {
         tried.push(laneId);
         await bumpProviderRequest(spec.id, spec.model);
         const cap = spec.timeoutMs ?? PROVIDER_TIMEOUT_MS;
-        const attemptTimeout = Math.min(
-          Math.max(remaining, isLast ? LAST_PROVIDER_MIN_MS : 0),
-          cap,
-        );
+        // Hard ceiling: no lane, not even the last one, may run past the deadline. The old floor
+        // let the final lane run 30s past it, which is how a solve answered at 112s while the app
+        // had already given up at 100s.
+        const attemptTimeout = Math.min(Math.max(0, remaining), cap);
         try {
           const text =
             spec.kind === 'gemini'
@@ -1536,7 +1542,7 @@ Deno.serve(async (req) => {
             // faster than walking the whole chain, and it keeps the answer rather than losing it.
             try {
               const repair = await callOpenAiChat({
-                timeoutMs: Math.min(cap, 20000),
+                timeoutMs: Math.min(cap, 20000, Math.max(3000, deadline - Date.now())),
                 baseUrl: spec.baseUrl,
                 apiKey: spec.apiKey,
                 model: spec.model,
@@ -2780,6 +2786,67 @@ Return ONLY valid JSON:
         },
         429,
       );
+    }
+
+    // 2b. Pace per account. A completed solve starts a one-minute cooldown; the next question from
+    // the same account inside that minute is refused with the seconds left, not a bare error.
+    // An exam never passes through here: exam_paper and exam_grade return further up, so a paper in
+    // progress and its grading are never interrupted, and starting a paper does not set this clock.
+    if (user) {
+      const cooldownLang = String(body.language || 'en').toLowerCase() === 'ar' ? 'ar' : 'en';
+      // The owner is not paced: he tests the site himself, and a minute between his own questions
+      // would look like a broken site. Read from the account's role in profiles, so promoting
+      // anyone else to owner or admin exempts them too, plus an email list for an account that
+      // signs in before its role is set.
+      let paced = true;
+      try {
+        const pr = await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + user.id + '&select=role,email',
+          { headers: serverHeaders() },
+          2500,
+        );
+        if (pr.ok) {
+          const prow: any = await pr.json().catch(() => null);
+          const p = Array.isArray(prow) ? prow[0] : null;
+          const role = String(p?.role || '').toLowerCase();
+          const email = String(p?.email || '').toLowerCase();
+          if (role === 'owner' || role === 'admin' || OWNER_EMAILS.indexOf(email) !== -1) paced = false;
+        }
+      } catch (_e) {
+        // If the role cannot be read, pace the account like anyone else.
+      }
+      if (paced) try {
+        const lr = await fetchWithTimeout(
+          SUPABASE_URL_ENV +
+            '/rest/v1/solve_history?user_id=eq.' +
+            user.id +
+            '&select=created_at&order=created_at.desc&limit=1',
+          { headers: serverHeaders() },
+          2500,
+        );
+        if (lr.ok) {
+          const rows = await lr.json().catch(() => null);
+          const lastAt = Array.isArray(rows) && rows[0] ? Date.parse(String(rows[0].created_at)) : 0;
+          if (lastAt) {
+            const left = Math.ceil(SOLVE_COOLDOWN_SECONDS - (Date.now() - lastAt) / 1000);
+            if (left > 0) {
+              return jsonResponse(
+                {
+                  error:
+                    cooldownLang === 'ar'
+                      ? `استنى ${left} ثانية بين كل سؤال والتاني، عشان كل الطلبة يلاقوا مكان.`
+                      : `Give it ${left} more second${left === 1 ? '' : 's'} between questions, so everyone gets a turn.`,
+                  code: 'cooldown',
+                  retryAfter: left,
+                },
+                429,
+              );
+            }
+          }
+        }
+      } catch (_e) {
+        // A failed read must never cost a student their solve.
+      }
     }
 
     // 3. Solve New Question with Professor RAG Style
