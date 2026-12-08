@@ -82,7 +82,8 @@ const friendly = (raw: string, ar: boolean) => {
   if (r.includes('not authorized')) return ar ? 'مش مسموح لك بالإجراء ده.' : 'You are not allowed to do that.';
   if (r.includes('no such ticket')) return ar ? 'التذكرة دي مش موجودة.' : 'That ticket does not exist.';
   if (r.includes('at or above your own role')) return ar ? 'مش ممكن تحظر حساب بصلاحية زيك أو أعلى.' : 'You cannot block an account at or above your own role.';
-  if (r.includes('support_blocked')) return ar ? 'الدعم متوقف لهذا الطالب.' : 'Support is blocked for this student.';
+  if (r.includes('support_blocked'))
+    return ar ? 'مش هينفع ترد والدعم متوقف.' : 'You cannot reply while support is unavailable.';
   return raw;
 };
 
@@ -106,6 +107,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   // Block state for the student on each ticket, so a blocked account is visible in the list and the
   // control inside the ticket opens on the current state instead of guessing.
   const [blocks, setBlocks] = useState<Record<string, { support: string | null; solve: string | null }>>({});
+  const [myBlock, setMyBlock] = useState<string | null>(null);
   const [blockTarget, setBlockTarget] = useState<'support' | 'solve' | 'both'>('support');
   // A number plus a unit, because a fixed list of presets cannot express what he actually types.
   const [blockValue, setBlockValue] = useState('24');
@@ -133,7 +135,12 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   })();
 
   const loadBlocks = useCallback(async () => {
-    if (!staff) return;
+    if (!staff) {
+      const { data } = await db.rpc('my_blocks');
+      const row = (Array.isArray(data) ? data[0] : data) as { support_block_until: string | null } | null;
+      setMyBlock(row?.support_block_until || null);
+      return;
+    }
     const { data } = await db.rpc('admin_block_states');
     const map: Record<string, { support: string | null; solve: string | null }> = {};
     ((data || []) as { user_id: string; support_block_until: string | null; solve_block_until: string | null }[]).forEach((r) => {
@@ -402,6 +409,9 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   // The open conversation, so the panel can show a support ticket's subject above the messages.
   const openRow = threads.find((t) => t.id === openId) || null;
   const isSupport = openRow?.kind === 'support';
+  // A blocked student can read the thread but cannot add to it; the same rule is enforced in the
+  // database, so this line is the explanation rather than the only guard.
+  const supportBlockedForMe = !staff && !!isSupport && !!activeBlock(myBlock);
   const others = people.filter((p) => p.role !== 'professor');
 
   return (
@@ -749,6 +759,16 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                   </div>
                 ))}
               </div>
+              {supportBlockedForMe && (
+                <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800">
+                  <div className="text-xs rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-rose-700 dark:text-rose-300">
+                    {ar
+                      ? 'مش هينفع ترد والدعم متوقف. تقدر تقرا الردود اللي هنا.'
+                      : 'You cannot reply while support is unavailable. You can still read this thread.'}
+                  </div>
+                </div>
+              )}
+              {!supportBlockedForMe && (
               <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
                 <textarea
                   value={reply}
@@ -768,6 +788,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                   </button>
                 </div>
               </div>
+              )}
             </>
           )}
         </div>
