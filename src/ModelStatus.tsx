@@ -151,8 +151,13 @@ export default function ModelStatus() {
   const yearLeft = dailyCapSum * 365 + monthlyLeft;
   const uncappedLanes = lanes.filter((l) => l.enabled && (!l.daily_limit || l.daily_limit <= 0)).map((l) => l.label);
   const idleLanes = lanes.length - busyLanes.length;
-  const working = rows.filter((r) => r.status === 'ok').length;
-  const failing = rows.filter((r) => r.status === 'fail').length;
+  // The router lane is retired, so this panel stops listing it at all rather than showing a dead
+  // lane beside the ones that answer. It is driven by the lane table, not by a constant: if the row
+  // is ever enabled again, its card and its budget come back with it.
+  const routerRetired = !lanes.some((l) => l.lane_id === 'freellmapi' && l.enabled);
+  const shownRows = routerRetired ? rows.filter((r) => r.provider !== 'freellmapi') : rows;
+  const working = shownRows.filter((r) => r.status === 'ok').length;
+  const failing = shownRows.filter((r) => r.status === 'fail').length;
   const tunnelDown = upstream
     ? !upstream.freellmapi.reachable
     : rows.some((r) => r.provider === 'freellmapi' && r.status === 'fail');
@@ -230,18 +235,19 @@ export default function ModelStatus() {
               n(upstream.remaining.today_course_solves),
               `same Google requests; on the router one costs ${n(upstream.costs.course_tokens)} tokens`
             )}
-            {stat(
-              'Router budget',
-              upstream.freellmapi.solves_left_open_math === null
-                ? '—'
-                : n(upstream.freellmapi.solves_left_open_math),
-              upstream.freellmapi.tokens_left === null
-                ? 'router counter unavailable'
-                : `${n(upstream.freellmapi.tokens_left)} tokens left this month, ${n(
-                    upstream.freellmapi.solves_left_course
-                  )} course solves`,
-              upstream.freellmapi.solves_left_open_math === 0 ? 'bad' : 'good'
-            )}
+            {!routerRetired &&
+              stat(
+                'Router budget',
+                upstream.freellmapi.solves_left_open_math === null
+                  ? '—'
+                  : n(upstream.freellmapi.solves_left_open_math),
+                upstream.freellmapi.tokens_left === null
+                  ? 'router counter unavailable'
+                  : `${n(upstream.freellmapi.tokens_left)} tokens left this month, ${n(
+                      upstream.freellmapi.solves_left_course
+                    )} course solves`,
+                upstream.freellmapi.solves_left_open_math === 0 ? 'bad' : 'good'
+              )}
           </div>
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
@@ -287,8 +293,8 @@ export default function ModelStatus() {
           <p className="text-[11px] text-slate-500">
             Left today across every lane with a hard cap: {n(upstream.capacity?.remaining_today ?? 0)} solves. Google
             and OpenRouter share one pool, {n(upstream.remaining.today_text_solves)} left of it, and Groq, Cloudflare
-            and Cohere each carry their own allowance in the table below. The router budget is separate and runs on
-            tokens for the whole month.
+            and Cohere each carry their own allowance in the table below.
+            {routerRetired ? '' : ' The router budget is separate and runs on tokens for the whole month.'}
           </p>
 
           {upstream.upstream_exhausted ? (
@@ -308,7 +314,8 @@ export default function ModelStatus() {
                   ? ': ' + upstream.capacity.serving.map((s) => s.label + ' (' + n(s.remaining) + ')').join(', ')
                   : ''}
                 .{' '}
-                {!upstream.freellmapi.reachable &&
+                {!routerRetired &&
+                  !upstream.freellmapi.reachable &&
                   'The FreeLLMAPI router lane is down; none of the number above depends on it.'}
               </span>
             </div>
@@ -361,6 +368,7 @@ export default function ModelStatus() {
                   )}
                 </div>
 
+                {!routerRetired && (
                 <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
                   <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">FreeLLMAPI router</div>
                   {upstream.freellmapi.reachable ? (
@@ -386,6 +394,7 @@ export default function ModelStatus() {
                     </div>
                   )}
                 </div>
+                )}
 
                 <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
                   <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">AI Horde</div>
@@ -398,7 +407,7 @@ export default function ModelStatus() {
         </>
       )}
 
-      {tunnelDown && (
+      {tunnelDown && !routerRetired && (
         <div className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
@@ -417,7 +426,7 @@ export default function ModelStatus() {
       <div className="flex items-center gap-3">
         <h3 className="text-sm font-bold">Models</h3>
         <span className="text-[11px] text-slate-500">
-          {working} working, {failing} failing, {rows.length} listed
+          {working} working, {failing} failing, {shownRows.length} listed
         </span>
       </div>
 
@@ -434,7 +443,7 @@ export default function ModelStatus() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((r, i) => (
+            {shownRows.map((r, i) => (
               <tr key={`${r.provider}-${r.model}-${i}`} className="border-t border-slate-100 dark:border-slate-800 align-top">
                 <td className="px-3 py-2 whitespace-nowrap">
                   <span className="inline-flex items-center gap-1.5 font-semibold">
@@ -452,14 +461,14 @@ export default function ModelStatus() {
                 <td className="px-3 py-2 text-slate-600 dark:text-slate-300 break-words max-w-[420px]">{r.detail}</td>
               </tr>
             ))}
-            {!rows.length && !loading && (
+            {!shownRows.length && !loading && (
               <tr>
                 <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
                   No status yet.
                 </td>
               </tr>
             )}
-            {loading && !rows.length && (
+            {loading && !shownRows.length && (
               <tr>
                 <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
                   Probing every model now. This takes a few seconds.
@@ -476,9 +485,12 @@ export default function ModelStatus() {
         1 hour for Gemini (each Gemini probe costs one of its 20 daily requests). "Check now" forces a fresh probe on
         every row. A model the solver has parked after a real failure reads red with the provider's own message, and
         that row is not re-probed until its cooldown ends. The solve counters count this app's own requests today;
-        other tools using the same keys are not visible here. The router budget uses{' '}
-        {n(upstream?.costs.open_math_tokens ?? 1250)} tokens per open-math solve and{' '}
-        {n(upstream?.costs.course_tokens ?? 3370)} per course solve, both measured, against the 135M monthly figure.
+        other tools using the same keys are not visible here.
+        {routerRetired
+          ? ' The router lane is retired, so it is not probed and not counted.'
+          : ` The router budget uses ${n(upstream?.costs.open_math_tokens ?? 1250)} tokens per open-math solve and ${n(
+              upstream?.costs.course_tokens ?? 3370
+            )} per course solve, both measured, against the 135M monthly figure.`}
       </p>
     </div>
   );
