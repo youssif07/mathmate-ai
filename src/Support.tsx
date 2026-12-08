@@ -97,6 +97,24 @@ export default function Support({ lang, onOpenInbox }: { lang: 'en' | 'ar'; onOp
     await load();
   };
 
+  // Deleting is permanent and frees the one-open-ticket rule, so it asks first.
+  const deleteTicket = async (id: string) => {
+    if (!supabase) return;
+    const ok = window.confirm(
+      ar ? 'تحذف التذكرة نهائياً؟ مش هينفع ترجعها.' : 'Delete this ticket permanently? It cannot be undone.',
+    );
+    if (!ok) return;
+    setBusy(true);
+    setErr('');
+    const { error } = await db.rpc('support_delete_ticket', { p_thread: id });
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    await load();
+  };
+
   const openTickets = tickets.filter((t) => t.status === 'sent');
   const blocked = !!supportUntil && (supportUntil === 'infinity' || new Date(supportUntil).getTime() > Date.now());
   const blockedUntilText =
@@ -227,7 +245,15 @@ export default function Support({ lang, onOpenInbox }: { lang: 'en' | 'ar'; onOp
               </span>
             </div>
             <div className="text-[11px] text-slate-500 truncate">{t.last_body || ''}</div>
-            <div className="text-[10px] text-slate-400">{when(t.updated_at, ar)}</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10px] text-slate-400">{when(t.updated_at, ar)}</div>
+              <button
+                onClick={() => void deleteTicket(t.id)}
+                className="text-[10px] font-semibold text-rose-600 dark:text-rose-400"
+              >
+                {ar ? 'احذف' : 'Delete'}
+              </button>
+            </div>
           </div>
         ))}
         {openTickets.length > 0 && (

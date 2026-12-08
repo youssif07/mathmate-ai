@@ -174,6 +174,23 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
     await loadBlocks();
   };
 
+  const deleteOwnTicket = async () => {
+    if (!openId) return;
+    if (!window.confirm(ar ? 'تحذف التذكرة نهائياً؟' : 'Delete this ticket permanently?')) return;
+    setBusy(true);
+    setErr('');
+    const { error } = await db.rpc('support_delete_ticket', { p_thread: openId });
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    openIdRef.current = '';
+    setOpenId('');
+    setMsgs([]);
+    await loadThreads();
+  };
+
   const deleteTicket = async () => {
     if (!openId) return;
     setBusy(true);
@@ -587,6 +604,15 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                   <div className="text-[11px] text-amber-900 dark:text-amber-200">
                     {staff ? label(openRow as Thread) : ar ? 'فريق MathMate' : 'MathMate Team'}
                   </div>
+                  {!staff && (
+                    <button
+                      onClick={() => void deleteOwnTicket()}
+                      disabled={busy}
+                      className="mt-2 text-[10px] font-semibold text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                    >
+                      {ar ? 'احذف التذكرة نهائياً' : 'Delete this ticket permanently'}
+                    </button>
+                  )}
                   {staff && (
                     <div className="mt-2 pt-2 border-t border-amber-200 dark:border-amber-900 space-y-2">
                       <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300">
