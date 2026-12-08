@@ -14,6 +14,8 @@ type Thread = {
   last_body: string | null;
   last_attachment: string | null;
   i_am_professor: boolean;
+  request_id: string | null;
+  request_status: string | null;
 };
 
 type Msg = {
@@ -219,6 +221,22 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
       setErr(friendly(String((e as Error).message || e), ar));
     }
     setBusy(false);
+  };
+
+  const decide = async (approve: boolean) => {
+    const current = threads.find((t) => t.id === openId);
+    if (!current?.request_id) return;
+    setBusy(true);
+    setErr('');
+    setNote('');
+    const { error } = await db.rpc('decide_university_access', { p_request: current.request_id, p_approve: approve });
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    setNote(approve ? (ar ? 'تمت الموافقة وفتح المحتوى للحساب.' : 'Approved. The content is unlocked for that account.') : ar ? 'تم الرفض، والمحتوى فضل مقفول.' : 'Rejected. The content stays locked.');
+    await openThread(openId);
   };
 
   const openAttachment = async (path: string) => {
@@ -451,6 +469,30 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
           )}
           {openId && (
             <>
+              {staff && threads.find((t) => t.id === openId)?.request_status === 'pending' && (
+                <div className="mb-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 space-y-2">
+                  <div className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                    {ar ? 'طلب فتح محتوى جامعة' : 'University access request'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => void decide(true)}
+                      disabled={busy}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      {ar ? 'موافقة وفتح' : 'Approve and unlock'}
+                    </button>
+                    <button
+                      onClick={() => void decide(false)}
+                      disabled={busy}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      {ar ? 'رفض' : 'Reject'}
+                    </button>
+                    <span className="text-[11px] text-amber-900 dark:text-amber-200">{note}</span>
+                  </div>
+                </div>
+              )}
               <div className="space-y-3 flex-1 max-h-[420px] overflow-y-auto pe-1">
                 {msgs.map((m) => (
                   <div key={m.msg_id} className="text-sm">

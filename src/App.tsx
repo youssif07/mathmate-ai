@@ -401,6 +401,13 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     };
   }, [userEmail, role]);
 
+  // A student whose university content is locked asks for it here; the owner approves in the Inbox.
+  const [accessReq, setAccessReq] = useState<{ status: string; university_name: string } | null>(null);
+  const [reqName, setReqName] = useState('');
+  const [reqStudentNo, setReqStudentNo] = useState('');
+  const [reqNote, setReqNote] = useState('');
+  const [reqMsg, setReqMsg] = useState('');
+  const [reqBusy, setReqBusy] = useState(false);
   const [myName, setMyName] = useState('');
   const [nameDraft, setNameDraft] = useState('');
   const [editingName, setEditingName] = useState(false);
@@ -429,6 +436,42 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       alive = false;
     };
   }, [userEmail]);
+  useEffect(() => {
+    if (!userEmail || !isSupabaseConfigured || !supabase) {
+      setAccessReq(null);
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      const r = await supabase!.rpc('my_access_request');
+      if (!alive || r.error) return;
+      const rows = (r.data || []) as { status: string; university_name: string }[];
+      setAccessReq(rows.length ? { status: rows[0].status, university_name: rows[0].university_name } : null);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [userEmail]);
+
+  const sendAccessRequest = async () => {
+    if (!supabase || !myUni) return;
+    setReqBusy(true);
+    setReqMsg('');
+    const r = await supabase.rpc('request_university_access', {
+      p_university: myUni.id,
+      p_full_name: reqName.trim() || myName || null,
+      p_student_no: reqStudentNo.trim() || null,
+      p_message: reqNote.trim() || null,
+    });
+    setReqBusy(false);
+    if (r.error) {
+      setReqMsg(lang === 'ar' ? 'مقدرتش أبعت الطلب: ' + r.error.message : 'Could not send the request: ' + r.error.message);
+      return;
+    }
+    setAccessReq({ status: 'pending', university_name: myUni.name });
+    setReqMsg(lang === 'ar' ? 'تم إرسال الطلب. هيتراجع ويوصلك الرد في الرسائل.' : 'Request sent. It is being reviewed; the answer arrives in your Inbox.');
+  };
+
   const saveName = async () => {
     if (!supabase) return;
     const r = await supabase.rpc('set_my_name', { p_name: nameDraft.trim() });
@@ -2061,6 +2104,61 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {/* COURSES SECTION */}
         {activeTab === 'courses' && (
           <div className="space-y-4">
+            {!sheetsOk && myUni && (
+              <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-amber-800 dark:text-amber-300">
+                  <Lock className="w-4 h-4" />
+                  {lang === 'ar' ? `${myUni.name}: المحتوى مقفول` : `${myUni.name} content is locked`}
+                </div>
+                <p className="text-xs text-amber-800/90 dark:text-amber-200/90">
+                  {accessReq?.status === 'pending'
+                    ? lang === 'ar'
+                      ? 'طلبك وصل وهو تحت المراجعة. المحتوى هيتفتح بعد الموافقة.'
+                      : 'Your request is in and being reviewed. The content unlocks once it is approved.'
+                    : accessReq?.status === 'rejected'
+                      ? lang === 'ar'
+                        ? 'طلبك اترفض، فالمحتوى لسه مقفول. تقدر تبعت طلب تاني بالبيانات الصح.'
+                        : 'Your last request was rejected, so the content stays locked. You can send another one with the right details.'
+                      : lang === 'ar'
+                        ? 'ملفات الكورسات والشيتات بتتفتح بعد موافقة الإدارة. ابعت طلب ببياناتك وهنراجعه.'
+                        : 'Course files and lecture sheets unlock after the admin approves your account. Send a request with your details and it will be reviewed.'}
+                </p>
+                {accessReq?.status !== 'pending' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      value={reqName}
+                      onChange={(e) => setReqName(e.target.value)}
+                      placeholder={lang === 'ar' ? 'اسمك بالكامل' : 'Your full name'}
+                      className="px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    <input
+                      value={reqStudentNo}
+                      onChange={(e) => setReqStudentNo(e.target.value)}
+                      placeholder={lang === 'ar' ? 'رقمك الجامعي' : 'Student ID'}
+                      className="px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    <input
+                      value={reqNote}
+                      onChange={(e) => setReqNote(e.target.value)}
+                      placeholder={lang === 'ar' ? 'ملاحظة (اختياري)' : 'Note (optional)'}
+                      className="px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-3">
+                  {accessReq?.status !== 'pending' && (
+                    <button
+                      onClick={() => void sendAccessRequest()}
+                      disabled={reqBusy}
+                      className="px-3 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      {lang === 'ar' ? 'اطلب فتح المحتوى' : 'Request access'}
+                    </button>
+                  )}
+                  {reqMsg && <span className="text-[11px] text-amber-900 dark:text-amber-200">{reqMsg}</span>}
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-xl font-bold">
