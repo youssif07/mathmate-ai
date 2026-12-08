@@ -5,7 +5,7 @@ import { supabase, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 type Course = { id: string; code: string; name: string };
 type Question = { n: number; question: string };
 type Paper = { attemptId: string; courseId: string; expiresAt: string; questions: Question[]; resumed?: boolean };
-type Result = { n: number; correct: boolean; feedback: string; topic: string };
+type Result = { n: number; correct: boolean; feedback: string; topic: string; topicAr?: string };
 type Grade = { score: number; total: number; results: Result[] };
 
 const storeKey = (attemptId: string) => 'mathmate.exam.' + attemptId;
@@ -79,7 +79,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
     setGrade(null);
     setPhase('writing');
     try {
-      const body = await invokeSolve({ mode: 'exam_paper', courseId });
+      const body = await invokeSolve({ mode: 'exam_paper', courseId, lang: ar ? 'ar' : 'en' });
       // A refusal ("you already had an exam in this course today") comes back as a normal answer
       // with an error sentence in it, not as a failed request, so it has to be read here.
       if (body && body.error) throw new Error(String(body.error));
@@ -112,7 +112,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       const list = paper.questions.map((q) => ({ n: q.n, answer: (answers[q.n] || '').trim() }));
       const { error: subErr } = await db.rpc('exam_submit', { p_id: paper.attemptId, p_answers: list });
       if (subErr) throw new Error(subErr.message);
-      const body = await invokeSolve({ mode: 'exam_grade', attemptId: paper.attemptId });
+      const body = await invokeSolve({ mode: 'exam_grade', attemptId: paper.attemptId, lang: ar ? 'ar' : 'en' });
       if (body && body.error) throw new Error(String(body.error));
       setGrade(body as Grade);
       setPhase('done');
@@ -282,7 +282,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
                   {t('Question', 'سؤال')} {r.n}
                 </span>
                 <span className="text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-300">
-                  {r.topic}
+                  {ar && r.topicAr ? r.topicAr : r.topic}
                 </span>
               </div>
               <p className="text-sm text-slate-700 dark:text-slate-200">{r.feedback}</p>

@@ -1713,6 +1713,9 @@ Return ONLY valid JSON:
       const examUser = await authUser(examBearer);
       if (!examUser) return jsonResponse({ error: 'Sign in first.', code: 'not_signed_in' }, 401);
 
+      // The app sends the student's language. The grader writes its feedback in it directly, rather
+      // than the page translating an English sentence afterwards.
+      const examLang = String((body as any).lang || '').toLowerCase() === 'ar' ? 'ar' : 'en';
       const rpcAs = async (fn: string, args: unknown, admin: boolean) => {
         const headers = admin
           ? serverHeaders()
@@ -1785,11 +1788,13 @@ Return ONLY this plain-text format, one block per question, numbered 1 to 10, an
 
 Q1: the question
 A1: the reference answer, under 25 words
-T1: the topic, 1 to 4 words
+T1: the topic in English, 1 to 4 words
+TA1: the same topic in Egyptian colloquial Arabic, 1 to 4 words
 
 Q2: the question
 A2: the reference answer, under 25 words
-T2: the topic, 1 to 4 words
+T2: the topic in English, 1 to 4 words
+TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
 
 ... and so on up to Q10.`;
 
@@ -1813,6 +1818,7 @@ T2: the topic, 1 to 4 words
             const rest = out.text.slice(blockRe.lastIndex);
             const am = rest.match(/A\s*\d+\s*:\s*([\s\S]*?)(?=\n\s*(?:T\s*\d+\s*:|Q\s*\d+\s*:)|$)/);
             const tm = rest.match(/T\s*\d+\s*:\s*([^\n]*)/);
+            const tam = rest.match(/TA\s*\d+\s*:\s*([^\n]*)/);
             const answer = String(am?.[1] || '').trim();
             if (!question || !answer) continue;
             fromBlocks.push({
@@ -1820,6 +1826,7 @@ T2: the topic, 1 to 4 words
               question: question.slice(0, 1200),
               answer: answer.slice(0, 1200),
               topic: String(tm?.[1] || 'General').trim().slice(0, 60) || 'General',
+              topicAr: String(tam?.[1] || '').trim().slice(0, 60),
             });
             if (fromBlocks.length >= 10) break;
           }
@@ -1889,13 +1896,17 @@ T2: the topic, 1 to 4 words
             }`,
         )
         .join('\n\n');
+      const languageRule =
+        examLang === 'ar'
+          ? '\nWrite every feedback sentence in Egyptian colloquial Arabic (Masri), the way a friend would explain it to him. Keep numbers and mathematical symbols as they are.'
+          : '';
       const gradePrompt = `You are grading a student's practice exam in mathematics. Be fair and exact.
 
 ${paper}
 
 For each question decide whether the student's final answer is correct. Accept any mathematically equivalent form (a fraction and its decimal, a factored and an expanded expression, a different but valid method). A blank answer is wrong. If the student shows no working but the final answer is right, mark it correct.
 
-Write feedback in at most two short sentences, addressed to the student, saying what was right or what went wrong. Keep the topic exactly as it was given for that question.
+Write feedback in at most two short sentences, addressed to the student, saying what was right or what went wrong. Keep the topic exactly as it was given for that question.${languageRule}
 
 Return ONLY valid JSON:
 {"results":[{"n":1,"correct":true,"feedback":"...","topic":"Linear systems"}]}`;
@@ -1935,7 +1946,10 @@ Return ONLY valid JSON:
           n: Number(q.n),
           correct: Boolean(got?.correct),
           feedback: String(got?.feedback || '').slice(0, 400),
+          // The English topic stays the key the weak-topics report groups by; the Arabic label is
+          // only what an Arabic student reads.
           topic: String(q.topic || got?.topic || 'General').slice(0, 60),
+          topicAr: String(q.topicAr || '').slice(0, 60),
         };
       });
       const score = results.filter((r) => r.correct).length;

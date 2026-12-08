@@ -3,7 +3,7 @@
 // new deploy reaches the phone on the next load. The cache is only a fallback for offline use.
 // Nothing cross-origin is touched, so the Google sign-in redirect, the Supabase calls and the KaTeX
 // CDN behave exactly as they do without it.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const ASSET_CACHE = `mathmate-assets-${VERSION}`;
 const PAGE_CACHE = `mathmate-pages-${VERSION}`;
 
@@ -52,29 +52,34 @@ self.addEventListener('fetch', (event) => {
   const isCode = /\.(?:js|css)$/i.test(url.pathname);
   const isStatic = /\/assets\/|\.(?:png|jpg|jpeg|svg|webp|woff2?)$/i.test(url.pathname);
 
-  // A page load is answered from the cache first and refreshed in the background, so the app
-  // shell appears at once even on a connection that is barely moving. The next visit picks up
-  // whatever the refresh brought back.
+  // A page load goes to the network first, so a deploy is visible on the very next load. The
+  // cached shell is kept only for a slow or dead connection, and it answers after a short wait
+  // instead of being served ahead of the fresh page. Serving the page from cache first is what
+  // used to hide a new build until the second or third visit.
   const isPage = req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html');
   if (isPage) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(PAGE_CACHE);
-        const hit = (await cache.match(req)) || (await cache.match(SHELL_URL));
-        const fresh = fetch(req, { cache: 'no-store' })
-          .then((res) => {
-            if (res && res.ok) {
-              cache.put(req, res.clone());
-              cache.put(SHELL_URL, res.clone());
-            }
-            return res;
-          })
-          .catch(() => null);
-        if (hit) {
-          event.waitUntil(fresh);
-          return hit;
+        const fresh = fetch(req, { cache: 'no-store' }).then((res) => {
+          if (res && res.ok) {
+            cache.put(req, res.clone());
+            cache.put(SHELL_URL, res.clone());
+          }
+          return res;
+        });
+        try {
+          const res = await Promise.race([
+            fresh,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 3500)),
+          ]);
+          if (res && res.ok) return res;
+        } catch (_e) {
+          // slow or offline: the cached shell answers below
         }
-        const res = await fresh;
+        const hit = (await cache.match(req)) || (await cache.match(SHELL_URL));
+        if (hit) return hit;
+        const res = await fresh.catch(() => null);
         if (res) return res;
         return new Response(
           '<!doctype html><meta charset="utf-8"><title>MathMate AI</title><body style="margin:0;background:#020617;color:#e2e8f0;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh">MathMate AI is offline. Reconnect and reload.</body>',
