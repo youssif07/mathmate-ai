@@ -208,6 +208,97 @@ const INITIAL_DOCS: ProfessorDoc[] = [
 
 // The current page lives in the URL (#/users, #/models...), so a refresh, a bookmark and the
 // browser's back button all land on the same page instead of resetting to the solver.
+
+// One equation line in the Arabic explanation. A long formula shrinks to fit the phone instead of
+// scrolling sideways; if it would have to shrink past a readable size, it is broken at the relation
+// sign (= or an arrow) into two lines, each of which can then fit on its own.
+const AR_MIN_SCALE = 0.72;
+
+const splitAtRelation = (tex: string): [string, string] | null => {
+  const trimmed = tex.trim();
+  const m = /^(\$\$?)([\s\S]*?)\1$/.exec(trimmed);
+  if (!m) return null;
+  const delim = m[1];
+  const body = m[2];
+  const cuts: number[] = [];
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '{' || ch === '(' || ch === '[') depth++;
+    else if (ch === '}' || ch === ')' || ch === ']') depth--;
+    if (depth !== 0) continue;
+    if (ch === '=') cuts.push(i + 1);
+    else if (body.startsWith('\\to', i)) cuts.push(i + 3);
+    else if (body.startsWith('\\Rightarrow', i)) cuts.push(i + 12);
+    else if (body.startsWith('\\implies', i)) cuts.push(i + 8);
+  }
+  if (cuts.length < 2) return null;
+  const mid = body.length / 2;
+  const cut = cuts.reduce((a, b) => (Math.abs(b - mid) < Math.abs(a - mid) ? b : a));
+  const first = body.slice(0, cut).trim();
+  const second = body.slice(cut).trim();
+  if (!first || !second) return null;
+  return [`${delim}${first}${delim}`, `${delim}${second}${delim}`];
+};
+
+const ArMathBlock = ({ tex, depth = 0 }: { tex: string; depth?: number }) => {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const [scale, setScale] = useState(1);
+  const [parts, setParts] = useState<[string, string] | null>(null);
+
+  useEffect(() => {
+    const fit = () => {
+      const box = boxRef.current;
+      const inner = innerRef.current;
+      if (!box || !inner) return;
+      const avail = box.clientWidth;
+      const natural = inner.scrollWidth;
+      if (!avail || !natural) return;
+      const needed = avail / natural;
+      if (needed >= 1) {
+        setScale(1);
+        setParts(null);
+        return;
+      }
+      if (needed >= AR_MIN_SCALE || depth > 0) {
+        setScale(Math.max(needed, AR_MIN_SCALE));
+        setParts(null);
+        return;
+      }
+      const halves = splitAtRelation(tex);
+      if (halves) {
+        setParts(halves);
+        setScale(1);
+        return;
+      }
+      setScale(AR_MIN_SCALE);
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [tex, depth]);
+
+  if (parts) {
+    return (
+      <>
+        <ArMathBlock tex={parts[0]} depth={depth + 1} />
+        <ArMathBlock tex={parts[1]} depth={depth + 1} />
+      </>
+    );
+  }
+  return (
+    <div ref={boxRef} className="mm-ar-math">
+      <div
+        ref={innerRef}
+        style={{ transform: `scale(${scale})`, transformOrigin: 'center top', display: 'inline-block' }}
+      >
+        <MathText text={tex} />
+      </div>
+    </div>
+  );
+};
+
 type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'inbox' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
 const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'inbox', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
@@ -2089,7 +2180,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                               <li key={i}>
                                 {step.text && <p className="mm-ar-step-text"><MathText text={step.text} /></p>}
                                 {step.math && (
-                                  <div className="mm-ar-math"><MathText text={step.math} /></div>
+                                  <ArMathBlock tex={step.math} />
                                 )}
                               </li>
                             ))}
@@ -2097,7 +2188,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                         )}
                         {parts.closing && <p className="font-semibold"><MathText text={parts.closing} /></p>}
                         {parts.closingMath && (
-                          <div className="mm-ar-math font-semibold"><MathText text={parts.closingMath} /></div>
+                          <div className="font-semibold"><ArMathBlock tex={parts.closingMath} /></div>
                         )}
                       </div>
                     );

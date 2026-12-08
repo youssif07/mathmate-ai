@@ -23,7 +23,7 @@
   direction: ltr;
   text-align: center;
   white-space: nowrap;
-  overflow-x: auto;
+  overflow: hidden;
   margin-top: 0.15rem;
 }
 .mm-ar-explain .katex,
