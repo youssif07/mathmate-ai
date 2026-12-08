@@ -30,6 +30,7 @@ import {
   Building2,
   Menu,
   X,
+  Inbox as InboxIcon,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { CREDIT } from './credit';
@@ -40,6 +41,7 @@ import PromoCodes from './PromoCodes';
 import KnowledgeBase from './KnowledgeBase';
 import CourseFiles from './CourseFiles';
 import AskProfessor from './AskProfessor';
+import Inbox from './Inbox';
 import Universities from './Universities';
 import ModelStatus from './ModelStatus';
 
@@ -326,7 +328,7 @@ function MathText({ text }: { text: string }) {
 
 // The current page lives in the URL (#/users, #/models...), so a refresh, a bookmark and the
 // browser's back button all land on the same page instead of resetting to the solver.
-type Tab = 'dashboard' | 'solver' | 'courses' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
+type Tab = 'dashboard' | 'solver' | 'courses' | 'inbox' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
 const TABS: Tab[] = ['dashboard', 'solver', 'courses', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
@@ -1101,7 +1103,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           <Menu className="w-5 h-5" />
           <span>MathMate AI</span>
         </button>
-        <span className="text-[11px] font-medium text-slate-500 truncate max-w-[55%]">{userEmail}</span>
+        <span className="text-[11px] font-medium text-slate-500 truncate max-w-[55%]">{myName || userEmail}</span>
       </div>
 
       {/* Sidebar Navigation */}
@@ -1137,6 +1139,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'dashboard', icon: LayoutDashboard, labelEn: 'Home Dashboard', labelAr: 'لوحة التحكم' },
               { id: 'solver', icon: Calculator, labelEn: 'AI Math Solver', labelAr: 'حلّال المسائل الذكي' },
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
+              { id: 'inbox', icon: InboxIcon, labelEn: 'Inbox', labelAr: 'الرسائل' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
               { id: 'users', icon: Users, labelEn: 'Users', labelAr: 'المستخدمون' },
               { id: 'admins', icon: ShieldCheck, labelEn: 'Admins', labelAr: 'المشرفون' },
@@ -1180,15 +1183,49 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         </div>
 
         {userEmail && (
-          <div className="mt-6 flex items-center justify-between gap-2 text-xs px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/60">
-            <span className="truncate text-slate-600 dark:text-slate-300" title={userEmail}>
-              {userEmail}
-            </span>
+          <div className="mt-6 px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 text-xs space-y-1">
+            {editingName ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  maxLength={80}
+                  placeholder={lang === 'ar' ? 'اسمك بالكامل' : 'Your full name'}
+                  className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+                <button onClick={() => void saveName()} className="px-2 py-1 rounded bg-indigo-600 text-white font-semibold">
+                  {lang === 'ar' ? 'حفظ' : 'Save'}
+                </button>
+                <button onClick={() => setEditingName(false)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700">
+                  {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <span className="min-w-0">
+                  <span className="block truncate font-semibold text-slate-700 dark:text-slate-200">
+                    {myName || (lang === 'ar' ? 'أضف اسمك' : 'Add your name')}
+                  </span>
+                  <span className="block truncate text-[10px] text-slate-500" title={userEmail}>
+                    {userEmail}
+                  </span>
+                </span>
+                <button
+                  onClick={() => {
+                    setNameDraft(myName);
+                    setEditingName(true);
+                  }}
+                  className="shrink-0 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400"
+                >
+                  {myName ? (lang === 'ar' ? 'تغيير' : 'Edit') : lang === 'ar' ? 'إضافة' : 'Add'}
+                </button>
+              </div>
+            )}
             <button
               onClick={() => {
                 void onSignOut?.();
               }}
-              className="flex items-center gap-1 shrink-0 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400"
+              className="flex items-center gap-1 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400"
             >
               <LogOut className="w-3.5 h-3.5" />
               {lang === 'ar' ? 'خروج' : 'Sign out'}
@@ -2009,6 +2046,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {activeTab === 'courses' && (
           <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
             <AskProfessor role={role} lang={lang} />
+          </div>
+        )}
+
+        {activeTab === 'inbox' && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
+            <Inbox role={role} lang={lang} />
           </div>
         )}
 

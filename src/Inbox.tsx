@@ -1,0 +1,460 @@
+import { useCallback, useEffect, useState } from 'react';
+import katex from 'katex';
+import { Inbox as InboxIcon, Send, RefreshCw, Users, Megaphone } from 'lucide-react';
+import { supabase } from './lib/supabase';
+
+type Thread = {
+  id: string;
+  other_id: string | null;
+  other_email: string | null;
+  other_name: string | null;
+  status: string;
+  updated_at: string;
+  unread: boolean;
+  last_body: string | null;
+  last_attachment: string | null;
+  i_am_professor: boolean;
+};
+
+type Msg = {
+  msg_id: string;
+  author_id: string;
+  author_role: string;
+  body_latex: string | null;
+  attachment_path: string | null;
+  attachment_name: string | null;
+  attachment_bytes: number | null;
+  created_at: string;
+};
+
+type Recipient = { user_id: string; email: string | null; full_name: string | null; role: string | null };
+
+const Tex = ({ text }: { text: string }) => {
+  const parts = String(text || '').split(/(\$\$[\s\S]+?\$\$|\$[^$]+?\$)/g);
+  return (
+    <span>
+      {parts.map((p, i) => {
+        const display = p.startsWith('$$') && p.endsWith('$$');
+        const inline = p.startsWith('$') && p.endsWith('$') && !display;
+        if (!display && !inline) return <span key={i}>{p}</span>;
+        const tex = display ? p.slice(2, -2) : p.slice(1, -1);
+        try {
+          const html = katex.renderToString(tex, { displayMode: display, throwOnError: false });
+          return <span key={i} dangerouslySetInnerHTML={{ __html: html }} />;
+        } catch {
+          return <code key={i}>{tex}</code>;
+        }
+      })}
+    </span>
+  );
+};
+
+const when = (iso: string, ar: boolean) => {
+  const d = new Date(iso);
+  const mins = Math.round((Date.now() - d.getTime()) / 60000);
+  if (mins < 1) return ar ? 'الآن' : 'now';
+  if (mins < 60) return ar ? `قبل ${mins} د` : `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return ar ? `قبل ${hours} س` : `${hours}h ago`;
+  return d.toLocaleDateString(ar ? 'ar-EG' : 'en-GB', { day: 'numeric', month: 'short' });
+};
+
+const friendly = (raw: string, ar: boolean) => {
+  const r = (raw || '').toLowerCase();
+  if (r.includes('write a message')) return ar ? 'اكتب رسالة أولاً.' : 'Write a message first.';
+  if (r.includes('too long')) return ar ? 'الرسالة طويلة جداً.' : 'That message is too long.';
+  if (r.includes('not allowed')) return ar ? 'ليس لديك صلاحية لهذا.' : 'You do not have access to that.';
+  if (r.includes('no such thread')) return ar ? 'هذه المحادثة لم تعد موجودة.' : 'That thread no longer exists.';
+  if (r.includes('no such user')) return ar ? 'هذا المستخدم غير موجود.' : 'That user does not exist.';
+  if (r.includes('not signed in')) return ar ? 'سجّل الدخول أولاً.' : 'Sign in first.';
+  return raw;
+};
+
+export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' }) {
+  const ar = lang === 'ar';
+  const db = supabase as NonNullable<typeof supabase>;
+  const staff = ['owner', 'admin'].includes(role);
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [openId, setOpenId] = useState<string>('');
+  const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [reply, setReply] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+
+  const [profs, setProfs] = useState<{ user_id: string; full_name: string | null; email: string | null }[]>([]);
+  const [askTo, setAskTo] = useState('');
+  const [askBody, setAskBody] = useState('');
+  const [askFile, setAskFile] = useState<File | null>(null);
+  const [audience, setAudience] = useState<'user' | 'all' | 'professor'>('user');
+  const [people, setPeople] = useState<Recipient[]>([]);
+  const [to, setTo] = useState('');
+  const [compose, setCompose] = useState('');
+
+  const loadThreads = useCallback(async () => {
+    const { data, error } = await db.rpc('inbox_threads');
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    setThreads((data || []) as Thread[]);
+  }, [ar]);
+
+  const openThread = useCallback(async (id: string) => {
+    setOpenId(id);
+    setErr('');
+    const { data, error } = await db.rpc('ask_thread', { p_thread_id: id });
+    if (error) {
+      setErr(friendly(error.message, ar));
+      setMsgs([]);
+      return;
+    }
+    setMsgs((data || []) as Msg[]);
+    await loadThreads();
+  }, [ar, loadThreads]);
+
+  useEffect(() => {
+    void loadThreads();
+  }, [loadThreads]);
+
+  useEffect(() => {
+    if (staff) return;
+    void (async () => {
+      const { data } = await db.rpc('ask_professors');
+      const list = (data || []) as { user_id: string; full_name: string | null; email: string | null }[];
+      setProfs(list);
+      setAskTo((t) => t || list[0]?.user_id || '');
+    })();
+  }, [staff]);
+
+  useEffect(() => {
+    if (!staff) return;
+    void (async () => {
+      const { data } = await db.rpc('inbox_recipients');
+      setPeople((data || []) as Recipient[]);
+    })();
+  }, [staff]);
+
+  const sendReply = async () => {
+    if (!reply.trim() || !openId) return;
+    setBusy(true);
+    setErr('');
+    const { error } = await db.rpc('inbox_reply', { p_thread: openId, p_body: reply.trim() });
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    setReply('');
+    await openThread(openId);
+  };
+
+  const sendAsk = async () => {
+    if (!askTo) {
+      setErr(ar ? 'اختر الدكتور أولاً.' : 'Pick a professor first.');
+      return;
+    }
+    if (!askBody.trim() && !askFile) {
+      setErr(ar ? 'اكتب سؤالك أو أرفق ملف PDF.' : 'Write a question or attach a PDF.');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    setNote('');
+    try {
+      let att: { path: string; name: string; bytes: number } | null = null;
+      if (askFile) {
+        const { data: who } = await db.auth.getUser();
+        const uid = who.user?.id;
+        if (!uid) throw new Error(ar ? 'سجّل الدخول أولاً.' : 'Sign in first.');
+        const path = `${uid}/${crypto.randomUUID()}.pdf`;
+        const up = await db.storage.from('ask-professor').upload(path, askFile, { contentType: 'application/pdf', upsert: false });
+        if (up.error) throw new Error(up.error.message);
+        att = { path, name: askFile.name, bytes: askFile.size };
+      }
+      const { error } = await db.rpc('ask_send_question', {
+        p_professor_id: askTo,
+        p_course: null,
+        p_body: askBody.trim() || null,
+        p_path: att?.path ?? null,
+        p_name: att?.name ?? null,
+        p_bytes: att?.bytes ?? null,
+      });
+      if (error) throw new Error(error.message);
+      setAskBody('');
+      setAskFile(null);
+      setNote(ar ? 'تم الإرسال. الرد سيظهر في نفس المحادثة هنا.' : 'Sent. The reply lands in the same conversation here.');
+      await loadThreads();
+    } catch (e) {
+      setErr(friendly(String((e as Error).message || e), ar));
+    }
+    setBusy(false);
+  };
+
+  const openAttachment = async (path: string) => {
+    const { data, error } = await db.storage.from('ask-professor').createSignedUrl(path, 600);
+    if (error || !data?.signedUrl) {
+      setErr(ar ? 'تعذر فتح الملف.' : 'Could not open that file.');
+      return;
+    }
+    window.open(data.signedUrl, '_blank', 'noopener');
+  };
+
+  const sendCompose = async () => {
+    if (!compose.trim()) {
+      setErr(ar ? 'اكتب رسالة أولاً.' : 'Write a message first.');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    setNote('');
+    if (audience === 'all') {
+      const { data, error } = await db.rpc('inbox_broadcast', { p_body: compose.trim(), p_audience: 'all' });
+      setBusy(false);
+      if (error) {
+        setErr(friendly(error.message, ar));
+        return;
+      }
+      setCompose('');
+      setNote(ar ? `تم الإرسال إلى ${data} حساب.` : `Sent to ${data} account${data === 1 ? '' : 's'}.`);
+      await loadThreads();
+      return;
+    }
+    const target = audience === 'professor'
+      ? people.find((p) => p.role === 'professor')?.user_id || to
+      : to;
+    if (!target) {
+      setBusy(false);
+      setErr(ar ? 'اختر المستلم أولاً.' : 'Pick a recipient first.');
+      return;
+    }
+    const { error } = await db.rpc('inbox_send_to', { p_user: target, p_body: compose.trim() });
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    setCompose('');
+    setNote(ar ? 'تم الإرسال.' : 'Sent.');
+    await loadThreads();
+  };
+
+  const label = (t: Thread) => t.other_name || t.other_email || (ar ? 'بدون اسم' : 'No name');
+  const roleTag = (r: string) => (r === 'admin' ? (ar ? 'إدارة' : 'Admin') : r === 'professor' ? (ar ? 'دكتور' : 'Professor') : (ar ? 'طالب' : 'Student'));
+  const professors = people.filter((p) => p.role === 'professor');
+  const others = people.filter((p) => p.role !== 'professor');
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold flex items-center gap-2">
+            <InboxIcon className="w-5 h-5 text-indigo-600" />
+            {ar ? 'الرسائل' : 'Inbox'}
+          </h2>
+          <p className="text-xs text-slate-500 mt-1">
+            {ar
+              ? 'كل الرسائل بينك وبين الدكاترة أو الإدارة، على الموقع بدل الإيميل.'
+              : 'Every message between you and your professors or the admin team, on the site instead of email.'}
+          </p>
+        </div>
+        <button
+          onClick={() => void loadThreads()}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          {ar ? 'تحديث' : 'Refresh'}
+        </button>
+      </div>
+
+      {!staff && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Send className="w-4 h-4 text-indigo-600" />
+            {ar ? 'اسأل دكتور' : 'Ask a professor'}
+          </div>
+          <select
+            value={askTo}
+            onChange={(e) => setAskTo(e.target.value)}
+            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+          >
+            <option value="">{ar ? 'اختر الدكتور' : 'Choose a professor'}</option>
+            {profs.map((p) => (
+              <option key={p.user_id} value={p.user_id}>
+                {(p.full_name ? `${p.full_name} - ` : '') + (p.email || '')}
+              </option>
+            ))}
+          </select>
+          <textarea
+            value={askBody}
+            onChange={(e) => setAskBody(e.target.value)}
+            rows={3}
+            placeholder={ar ? 'اكتب سؤالك...' : 'Write your question...'}
+            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <input
+              type="file"
+              accept="application/pdf"
+              onChange={(e) => setAskFile(e.target.files?.[0] || null)}
+              className="text-xs"
+            />
+            <button
+              onClick={() => void sendAsk()}
+              disabled={busy}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {ar ? 'إرسال' : 'Send'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {staff && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Megaphone className="w-4 h-4 text-indigo-600" />
+            {ar ? 'رسالة جديدة' : 'New message'}
+          </div>
+          <div className="flex flex-wrap gap-2 text-xs">
+            {(['user', 'all', 'professor'] as const).map((a) => (
+              <button
+                key={a}
+                onClick={() => setAudience(a)}
+                className={`px-3 py-1.5 rounded-lg font-semibold border ${
+                  audience === a
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {a === 'user' ? (ar ? 'مستخدم واحد' : 'One user') : a === 'all' ? (ar ? 'كل المستخدمين' : 'All users') : ar ? 'دكتور' : 'A professor'}
+              </button>
+            ))}
+          </div>
+          {audience !== 'all' && (
+            <select
+              value={audience === 'professor' ? (professors[0]?.user_id || '') : to}
+              onChange={(e) => setTo(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+            >
+              <option value="">{ar ? 'اختر المستلم' : 'Choose a recipient'}</option>
+              {(audience === 'professor' ? professors : others).map((p) => (
+                <option key={p.user_id} value={p.user_id}>
+                  {(p.full_name ? `${p.full_name} - ` : '') + (p.email || '')}
+                </option>
+              ))}
+            </select>
+          )}
+          <textarea
+            value={compose}
+            onChange={(e) => setCompose(e.target.value)}
+            rows={3}
+            placeholder={ar ? 'اكتب الرسالة هنا...' : 'Write the message here...'}
+            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+          />
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs text-emerald-600 dark:text-emerald-400">{note}</span>
+            <button
+              onClick={() => void sendCompose()}
+              disabled={busy}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {ar ? 'إرسال' : 'Send'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {err && (
+        <div className="text-xs text-red-600 dark:text-red-400 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2">
+          {err}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+        <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+          {!threads.length && (
+            <div className="p-5 text-sm text-slate-500">
+              {ar ? 'لا توجد رسائل بعد.' : 'No messages yet.'}
+            </div>
+          )}
+          {threads.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => void openThread(t.id)}
+              className={`w-full text-start px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+                openId === t.id ? 'bg-indigo-50/70 dark:bg-indigo-950/40' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold truncate flex items-center gap-1.5">
+                  {t.unread && <span className="w-1.5 h-1.5 rounded-full bg-indigo-600" />}
+                  {label(t)}
+                </span>
+                <span className="text-[10px] text-slate-400 shrink-0">{when(t.updated_at, ar)}</span>
+              </div>
+              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                {t.last_body || t.last_attachment || (ar ? 'مرفق' : 'attachment')}
+              </div>
+            </button>
+          ))}
+        </div>
+
+        <div className="lg:col-span-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 min-h-[260px] flex flex-col">
+          {!openId && (
+            <div className="m-auto text-sm text-slate-500 flex items-center gap-2">
+              <Users className="w-4 h-4" />
+              {ar ? 'اختر محادثة من القائمة' : 'Pick a conversation on the left'}
+            </div>
+          )}
+          {openId && (
+            <>
+              <div className="space-y-3 flex-1 max-h-[420px] overflow-y-auto pe-1">
+                {msgs.map((m) => (
+                  <div key={m.msg_id} className="text-sm">
+                    <div className="flex items-center gap-2 text-[10px] text-slate-400 mb-1">
+                      <span className="font-semibold text-slate-500 dark:text-slate-400">{roleTag(m.author_role)}</span>
+                      <span>{when(m.created_at, ar)}</span>
+                    </div>
+                    <div className="rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
+                      {m.body_latex && <Tex text={m.body_latex} />}
+                      {m.attachment_name && m.attachment_path && (
+                        <button
+                          onClick={() => void openAttachment(m.attachment_path as string)}
+                          className="text-[11px] text-indigo-600 dark:text-indigo-400 mt-1 underline"
+                        >
+                          {m.attachment_name}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <textarea
+                  value={reply}
+                  onChange={(e) => setReply(e.target.value)}
+                  rows={2}
+                  placeholder={ar ? 'اكتب ردك...' : 'Write a reply...'}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => void sendReply()}
+                    disabled={busy || !reply.trim()}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {ar ? 'رد' : 'Reply'}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

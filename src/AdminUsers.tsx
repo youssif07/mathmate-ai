@@ -5,6 +5,7 @@ import { invokeSolve, invokeStaff, supabase } from './lib/supabase';
 type Row = {
   user_id: string;
   email: string;
+  full_name: string | null;
   role: string;
   tier: string;
   solves_today: number;
@@ -94,6 +95,9 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   const [ipNote, setIpNote] = useState('');
   const [ips, setIps] = useState<IpBan[]>([]);
   const [guests, setGuests] = useState<Guest[]>([]);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [detail, setDetail] = useState<any | null>(null);
+  const [detailFor, setDetailFor] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase) {
@@ -116,6 +120,19 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   useEffect(() => {
     void load();
   }, [load]);
+
+  const openDetail = async (id: string) => {
+    if (!supabase) return;
+    setDetailFor(id);
+    setDetail(null);
+    const { data, error } = await supabase.rpc('admin_user_detail', { p_user: id });
+    if (error) {
+      setErr(error.message);
+      setDetailFor(null);
+      return;
+    }
+    setDetail(data);
+  };
 
   const run = async (id: string, fn: () => PromiseLike<{ error: { message: string } | null }>, okNote: string) => {
     setBusy(id);
@@ -466,9 +483,18 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
               <tbody>
                 {shown.map((r) => (
                   <Fragment key={r.user_id}>
-                  <tr className="border-t border-slate-100 dark:border-slate-800">
+                  <tr
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest('button, input, select, a')) return;
+                      void openDetail(r.user_id);
+                    }}
+                    className="border-t border-slate-100 dark:border-slate-800 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                  >
                     <td className="px-2 py-2 font-medium text-slate-800 dark:text-slate-200 max-w-[170px]" title={r.email}>
-                      <div className="truncate max-w-[165px]">{r.email}</div>
+                      <div className="truncate max-w-[165px]">{r.full_name || r.email}</div>
+                      {r.full_name && (
+                        <div className="truncate max-w-[165px] text-[10px] font-normal text-slate-500">{r.email}</div>
+                      )}
                       <div className="flex flex-wrap gap-1 mt-0.5">
                       {r.banned && (
                         <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
@@ -783,6 +809,76 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
             )}
           </p>
         </>
+      )}
+
+      {detailFor && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40" onClick={() => setDetailFor(null)}>
+          <div
+            className="w-full max-w-md h-full bg-white dark:bg-slate-900 shadow-2xl overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sticky top-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
+              <div className="min-w-0">
+                <div className="text-sm font-bold truncate">
+                  {(detail?.profile?.full_name || detail?.user_metadata?.full_name || detail?.email || t('Loading…', 'جارٍ التحميل…'))}
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">{detail?.email || ''}</div>
+              </div>
+              <button
+                onClick={() => setDetailFor(null)}
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+              >
+                {t('Close', 'إغلاق')}
+              </button>
+            </div>
+            {!detail ? (
+              <div className="p-4 text-xs text-slate-500">{t('Loading…', 'جارٍ التحميل…')}</div>
+            ) : (
+              <div className="p-4 space-y-4 text-xs">
+                {([
+                  [t('Account type', 'نوع الحساب'), String(detail.profile?.role || 'student')],
+                  [t('Tier', 'الفئة'), String(detail.profile?.tier || 'free')],
+                  [t('University', 'الجامعة'), detail.university ? (ar && detail.university.name_ar ? detail.university.name_ar : detail.university.name) : '—'],
+                  [t('Email', 'الإيميل'), String(detail.email || '—')],
+                  [t('Phone', 'الموبايل'), String(detail.phone || '—')],
+                  [t('Sign-in method', 'طريقة الدخول'), String(detail.auth_provider || 'email')],
+                  [t('Email confirmed', 'الإيميل مُفعّل'), detail.email_confirmed_at ? new Date(detail.email_confirmed_at).toLocaleString() : t('not confirmed', 'غير مُفعّل')],
+                  [t('Joined', 'تاريخ الانضمام'), detail.created_at ? new Date(detail.created_at).toLocaleString() : '—'],
+                  [t('Last sign-in', 'آخر دخول'), detail.last_sign_in_at ? new Date(detail.last_sign_in_at).toLocaleString() : '—'],
+                  [t('Solves today', 'حلول اليوم'), String(detail.solves_today ?? 0)],
+                  [t('Solves total', 'إجمالي الحلول'), String(detail.solves_total ?? 0)],
+                  [t('Last solve', 'آخر حل'), detail.last_solve_at ? new Date(detail.last_solve_at).toLocaleString() : '—'],
+                  [t('Last IP', 'آخر IP'), String(detail.last_ip || '—')],
+                  [t('Daily limit override', 'حد مخصص'), detail.profile?.daily_limit_override == null ? t('none', 'لا يوجد') : String(detail.profile.daily_limit_override)],
+                  [t('Bonus solves', 'حلول إضافية'), String(detail.profile?.bonus_solves ?? 0)],
+                  [t('Solve balance', 'رصيد الحلول'), detail.profile?.solve_balance == null ? '—' : String(detail.profile.solve_balance)],
+                  [t('Referral code', 'كود الإحالة'), String(detail.profile?.referral_code || '—')],
+                  [t('Sheets access', 'صلاحية الشيتات'), detail.profile?.sheets_access ? t('yes', 'نعم') : t('no', 'لا')],
+                  [t('Banned', 'محظور'), detail.profile?.banned ? `${t('yes', 'نعم')}${detail.profile?.banned_reason ? ' - ' + detail.profile.banned_reason : ''}` : t('no', 'لا')],
+                  [t('Message threads', 'المحادثات'), String(detail.threads ?? 0)],
+                  [t('User ID', 'معرّف المستخدم'), String(detail.user_id)],
+                ] as [string, string][]).map(([k, v]) => (
+                  <div key={k} className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-1.5">
+                    <span className="text-slate-500 shrink-0">{k}</span>
+                    <span className="font-semibold text-end break-all">{v}</span>
+                  </div>
+                ))}
+                <div>
+                  <div className="text-slate-500 mb-1">{t('Stored signup data', 'بيانات التسجيل المحفوظة')}</div>
+                  <pre className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2 overflow-x-auto text-[10px] leading-4">
+                    {JSON.stringify(detail.user_metadata || {}, null, 1)}
+                  </pre>
+                </div>
+                <div>
+                  <div className="text-slate-500 mb-1">{t('Stored profile record', 'سجل الملف الشخصي')}</div>
+                  <pre className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2 overflow-x-auto text-[10px] leading-4">
+                    {JSON.stringify(detail.profile || {}, null, 1)}
+                  </pre>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
