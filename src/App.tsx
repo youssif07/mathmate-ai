@@ -1051,16 +1051,13 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
   const staffViewer = canProfessorKB || isAdmin;
   const uniScopeId = staffViewer ? uniPick || myUni?.id || courses[0]?.universityId || uniList[0]?.id || '' : myUni?.id || '';
   const uniScopedCourses = uniScopeId ? courses.filter((c) => c.universityId === uniScopeId) : [];
-  // Staff keep something on screen for every university; a student only ever sees their own.
+  // Staff keep something on screen for every university. A student only ever sees their own
+  // university's courses: granting a university must not fall back to every course on the site.
   const coursesForView = staffViewer
     ? uniScopedCourses.length
       ? uniScopedCourses
       : courses
-    : uniScopedCourses.length
-      ? uniScopedCourses
-      : sheetsOk
-        ? courses
-        : [];
+    : uniScopedCourses;
   const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
 
   // An owner must never see the student shell, even for a moment: wait for the database's answer
