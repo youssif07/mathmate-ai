@@ -1563,16 +1563,34 @@ Every formula goes in its own "math" field, never inside "text". One formula per
       // The streak travels with the allowance so the home page can show it without a second call.
       let streak = 0;
       let todayDone = false;
+      let claimDay = 0;
+      let claimAvailable = false;
+      let claimNextAmount = 1;
+      let claimNextDay = 1;
+      const yesterdayIso = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
       try {
         const sRes = await fetchWithTimeout(
-          SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + usageUser.id + '&select=streak_count,streak_last_day',
+          SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + usageUser.id + '&select=streak_count,streak_last_day,claim_streak,claim_last_day',
           { headers: serverHeaders() },
           4000,
         );
         if (sRes.ok) {
-          const rows = (await sRes.json()) as { streak_count: number | null; streak_last_day: string | null }[];
-          streak = Number(rows[0]?.streak_count || 0);
-          todayDone = rows[0]?.streak_last_day === new Date().toISOString().slice(0, 10);
+          const rows = (await sRes.json()) as {
+            streak_count: number | null;
+            streak_last_day: string | null;
+            claim_streak: number | null;
+            claim_last_day: string | null;
+          }[];
+          const row = rows[0];
+          const today = new Date().toISOString().slice(0, 10);
+          streak = Number(row?.streak_count || 0);
+          todayDone = row?.streak_last_day === today;
+          claimDay = Number(row?.claim_streak || 0);
+          claimAvailable = row?.claim_last_day !== today;
+          // The day the next claim would land on, and what it pays: day 7 pays ten, then it wraps.
+          const nextDay = claimAvailable ? (row?.claim_last_day === yesterdayIso ? (claimDay % 7) + 1 : 1) : (claimDay % 7) + 1;
+          claimNextAmount = nextDay === 7 ? 10 : 1;
+          claimNextDay = nextDay;
         }
       } catch (_e) {
         // the panel simply shows no streak
@@ -1580,6 +1598,10 @@ Every formula goes in its own "math" field, never inside "text". One formula per
       return jsonResponse({
         streak,
         todayDone,
+        claimDay,
+        claimAvailable,
+        claimNextAmount,
+        claimNextDay,
         tier: u.tier,
         role: u.role,
         used: u.used,
@@ -1589,6 +1611,36 @@ Every formula goes in its own "math" field, never inside "text". One formula per
         resetsAt: u.resetsAt,
         referralCode: (u as any).referralCode || '',
         tiers,
+      });
+    }
+
+    // 2c. The daily claim: once per UTC day. Days 1-6 pay one solve, day 7 pays ten, then the cycle
+    // starts again. A missed day restarts the cycle; solves already claimed are never taken away.
+    if (modeParam === 'claim_daily') {
+      const claimBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const claimUser = await authUser(claimBearer);
+      if (!claimUser) {
+        return jsonResponse({ error: 'Sign in to claim your daily solves.', code: 'auth_required' }, 401);
+      }
+      await ensureProfile(claimUser);
+      let row: any = null;
+      try {
+        const cRes = await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/claim_daily', {
+          method: 'POST',
+          headers: serverHeaders(),
+          body: JSON.stringify({ p_user_id: claimUser.id }),
+        }, 6000);
+        const rows = cRes.ok ? await cRes.json() : [];
+        row = Array.isArray(rows) ? rows[0] : rows;
+      } catch (_e) {
+        row = null;
+      }
+      if (!row) return jsonResponse({ error: 'Could not claim right now. Try again in a minute.' }, 503);
+      return jsonResponse({
+        claimed: Boolean(row.ok),
+        amount: Number(row.amount || 0),
+        day: Number(row.day || 0),
+        already: Boolean(row.already),
       });
     }
 

@@ -685,9 +685,15 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     referralCode?: string;
     streak?: number;
     todayDone?: boolean;
+    claimDay?: number;
+    claimAvailable?: boolean;
+    claimNextAmount?: number;
+    claimNextDay?: number;
     tiers?: { name: string; label: string; daily_limit: number }[];
   } | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+  const [claimBusy, setClaimBusy] = useState<boolean>(false);
+  const [claimMsg, setClaimMsg] = useState<string>('');
   const [inviteCopied, setInviteCopied] = useState<boolean>(false);
   const copyInvite = async (url: string) => {
     try {
@@ -1048,6 +1054,31 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     setPromoBusy(false);
   };
 
+  const claimDaily = async () => {
+    if (!supabase || claimBusy) return;
+    setClaimBusy(true);
+    setClaimMsg('');
+    try {
+      const { data, error } = await supabase.functions.invoke('solve-math', { body: { mode: 'claim_daily' } });
+      if (error) throw new Error(error.message);
+      const r = data as { claimed?: boolean; amount?: number; day?: number; already?: boolean; error?: string };
+      if (r?.error) throw new Error(r.error);
+      if (r?.already) {
+        setClaimMsg(lang === 'ar' ? 'استلمت مكافأة النهاردة خلاص، بكرة في مكافأة تانية.' : 'You already claimed today. There is another one tomorrow.');
+      } else if (r?.claimed) {
+        setClaimMsg(
+          lang === 'ar'
+            ? `تمت إضافة ${r.amount} مسألة لرصيدك.`
+            : `Added ${r.amount} solve${r.amount === 1 ? '' : 's'} to your balance.`,
+        );
+      }
+      loadAllowance();
+    } catch (e) {
+      setClaimMsg(String((e as Error).message || e));
+    }
+    setClaimBusy(false);
+  };
+
   const loadAllowance = useCallback(() => {
     if (!isSupabaseConfigured || !supabase) return;
     invokeSolve({ mode: 'usage' })
@@ -1063,6 +1094,10 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
             referralCode: typeof u.referralCode === 'string' ? u.referralCode : undefined,
             streak: typeof u.streak === 'number' ? u.streak : undefined,
             todayDone: u.todayDone === true,
+            claimDay: typeof u.claimDay === 'number' ? u.claimDay : undefined,
+            claimAvailable: u.claimAvailable === true,
+            claimNextAmount: typeof u.claimNextAmount === 'number' ? u.claimNextAmount : undefined,
+            claimNextDay: typeof u.claimNextDay === 'number' ? u.claimNextDay : undefined,
             tiers: Array.isArray(u.tiers) ? u.tiers : undefined,
           });
         }
@@ -1601,6 +1636,46 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       : 'Solve one problem today to keep it going.'}
                 </p>
               </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs text-slate-500 uppercase font-semibold">
+                    {lang === 'ar' ? 'المكافأة اليومية' : 'Daily claim'}
+                  </p>
+                  <p className="text-sm font-semibold mt-1">
+                    {allowance?.claimAvailable
+                      ? lang === 'ar'
+                        ? `يوم ${allowance?.claimNextDay || 1} من 7 · ${allowance?.claimNextAmount || 1} مسألة`
+                        : `Day ${allowance?.claimNextDay || 1} of 7 · ${allowance?.claimNextAmount || 1} solve${(allowance?.claimNextAmount || 1) === 1 ? '' : 's'}`
+                      : lang === 'ar'
+                        ? `استلمت النهاردة · بكرة يوم ${allowance?.claimNextDay || 1} من 7`
+                        : `Claimed today · tomorrow is day ${allowance?.claimNextDay || 1} of 7`}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {lang === 'ar'
+                      ? 'اليوم السابع بيدي 10 مسائل. لو فوّت يوم، الدورة تبدأ من الأول، واللي استلمته بيفضل معاك.'
+                      : 'Day 7 pays 10 solves. Miss a day and the cycle restarts at day 1, and what you already claimed stays with you.'}
+                  </p>
+                </div>
+                <button
+                  onClick={() => void claimDaily()}
+                  disabled={!allowance?.claimAvailable || claimBusy}
+                  className={`shrink-0 px-3 py-2 rounded-xl text-sm font-semibold transition ${
+                    allowance?.claimAvailable && !claimBusy
+                      ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                      : 'bg-slate-200 dark:bg-slate-800 text-slate-500 cursor-default'
+                  }`}
+                >
+                  {claimBusy
+                    ? lang === 'ar' ? '...' : '...'
+                    : allowance?.claimAvailable
+                      ? lang === 'ar' ? 'استلم' : 'Claim'
+                      : lang === 'ar' ? 'تم' : 'Claimed'}
+                </button>
+              </div>
+              {claimMsg && <p className="text-xs mt-2 text-slate-500">{claimMsg}</p>}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
