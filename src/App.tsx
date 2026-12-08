@@ -522,6 +522,46 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [arBusy, setArBusy] = useState(false);
   const [arErr, setArErr] = useState('');
   const [arShown, setArShown] = useState(false);
+  // Install prompt. It is only offered when the browser says the app can be installed, it never
+  // pops up by itself, and a person who says no is not asked again on this device.
+  const [installPrompt, setInstallPrompt] = useState<any>(null);
+  useEffect(() => {
+    const onPrompt = (event: Event) => {
+      event.preventDefault();
+      try {
+        if (localStorage.getItem('mathmate_install_dismissed') === '1') return;
+      } catch {
+        // storage blocked: still offer it
+      }
+      setInstallPrompt(event);
+    };
+    const onInstalled = () => setInstallPrompt(null);
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const installApp = async () => {
+    const prompt = installPrompt;
+    if (!prompt) return;
+    setInstallPrompt(null);
+    try {
+      prompt.prompt();
+      const choice = await prompt.userChoice;
+      if (!choice || choice.outcome !== 'accepted') {
+        try {
+          localStorage.setItem('mathmate_install_dismissed', '1');
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // the browser withdrew the prompt; nothing to do
+    }
+  };
   // Which provider/model actually answered the last solve, straight from the server.
   const [answeredBy, setAnsweredBy] = useState<string>('');
   // Multi-problem PDFs: what the splitter found, what the student kept, and how far the run has got.
@@ -1312,6 +1352,15 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               {isSupabaseConfigured ? 'Supabase Live' : 'Local Preview'}
             </span>
           </div>
+
+          {installPrompt && (
+            <button
+              onClick={() => void installApp()}
+              className="mb-2 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700"
+            >
+              <span>{lang === 'ar' ? 'ثبّت التطبيق على الموبايل' : 'Install app'}</span>
+            </button>
+          )}
 
           <div className="flex items-center gap-2">
             <button
