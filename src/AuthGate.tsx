@@ -104,6 +104,12 @@ export default function AuthGate({ children }: AuthGateProps) {
     try {
       if (mode === 'signup') {
         const cleanName = fullName.trim().slice(0, 80);
+        // A name is part of the account: the professor needs to know who is asking.
+        if (!cleanName) {
+          setError('Add your full name so your professor knows who is asking.');
+          setBusy(false);
+          return;
+        }
         const { data, error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
@@ -197,6 +203,7 @@ export default function AuthGate({ children }: AuthGateProps) {
                   maxLength={80}
                   autoComplete="name"
                   value={fullName}
+                  required
                   onChange={(e) => setFullName(e.target.value)}
                   className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
                   placeholder="Youssif Salama"
