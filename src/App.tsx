@@ -1091,6 +1091,16 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         : [];
   const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
 
+  // An owner must never see the student shell, even for a moment: wait for the database's answer
+  // about the role before painting the page.
+  if (!roleReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
+        {lang === 'ar' ? 'جارٍ التحميل...' : 'Loading...'}
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Mobile top bar: phones get the full width for the page, and the nav opens over it. */}
