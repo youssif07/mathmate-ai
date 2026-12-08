@@ -173,7 +173,11 @@ const verifyAnswer = (raw: string, jsonMode: boolean): { ok: boolean; reason: st
     return '';
   };
   const finalAnswer = firstString(parsed, ['finalAnswer', 'final_answer', 'answer', 'result', 'Final Answer', 'final']);
-  if (finalAnswer.length < 2) return { ok: false, reason: 'no final answer' };
+  // A one-character answer is still an answer when the answer is a single digit or a single symbol
+  // ("5", "x", "pi"): the old two-character floor threw those away and sent the chain hunting for
+  // another lane even though the model had answered correctly. Only an answer with no letter and no
+  // digit in it at all is junk.
+  if (!finalAnswer || !/[\p{L}\p{N}]/u.test(finalAnswer)) return { ok: false, reason: 'no final answer' };
   if (/^(n\/?a|unknown|none|\?+|-+)$/i.test(finalAnswer)) return { ok: false, reason: 'final answer was empty' };
   const rawSteps =
     parsed.stepByStep || parsed.step_by_step || parsed.steps || parsed.solution_steps || parsed.solutionSteps || [];
