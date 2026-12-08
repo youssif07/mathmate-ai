@@ -260,6 +260,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   // A student whose university content is locked asks for it here; the owner approves in the Inbox.
   const [accessReq, setAccessReq] = useState<{ status: string; university_name: string } | null>(null);
   const [reqName, setReqName] = useState('');
+  // A student whose email matches no university picks the university they want here.
+  const [reqUniPick, setReqUniPick] = useState<string>('');
   const [reqStudentNo, setReqStudentNo] = useState('');
   const [reqNote, setReqNote] = useState('');
   const [reqMsg, setReqMsg] = useState('');
@@ -310,11 +312,16 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   }, [userEmail]);
 
   const sendAccessRequest = async () => {
-    if (!supabase || !myUni) return;
+    const targetUni = myUni?.id || reqUniPick;
+    if (!supabase) return;
+    if (!targetUni) {
+      setReqMsg(lang === 'ar' ? 'اختر جامعتك الأول.' : 'Pick your university first.');
+      return;
+    }
     setReqBusy(true);
     setReqMsg('');
     const r = await supabase.rpc('request_university_access', {
-      p_university: myUni.id,
+      p_university: targetUni,
       p_full_name: reqName.trim() || myName || null,
       p_student_no: reqStudentNo.trim() || null,
       p_message: reqNote.trim() || null,
@@ -324,7 +331,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       setReqMsg(lang === 'ar' ? 'مقدرتش أبعت الطلب: ' + r.error.message : 'Could not send the request: ' + r.error.message);
       return;
     }
-    setAccessReq({ status: 'pending', university_name: myUni.name });
+    setAccessReq({ status: 'pending', university_name: uniList.find((u) => u.id === targetUni)?.name || myUni?.name || '' });
     setReqMsg(lang === 'ar' ? 'تم إرسال الطلب. هيتراجع ويوصلك الرد في الرسائل.' : 'Request sent. It is being reviewed; the answer arrives in your Inbox.');
   };
 
@@ -1973,11 +1980,17 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {/* COURSES SECTION */}
         {activeTab === 'courses' && (
           <div className="space-y-4">
-            {!sheetsOk && myUni && (
+            {!sheetsOk && (
               <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 space-y-3">
                 <div className="flex items-center gap-2 text-sm font-bold text-amber-800 dark:text-amber-300">
                   <Lock className="w-4 h-4" />
-                  {lang === 'ar' ? `${myUni.name}: المحتوى مقفول` : `${myUni.name} content is locked`}
+                  {myUni
+                    ? lang === 'ar'
+                      ? `${myUni.name}: المحتوى مقفول`
+                      : `${myUni.name} content is locked`
+                    : lang === 'ar'
+                      ? 'اختر جامعتك واطلب الوصول'
+                      : 'Pick your university and request access'}
                 </div>
                 <p className="text-xs text-amber-800/90 dark:text-amber-200/90">
                   {accessReq?.status === 'pending'
@@ -1994,6 +2007,18 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 </p>
                 {accessReq?.status !== 'pending' && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {!myUni && (
+                      <select
+                        value={reqUniPick}
+                        onChange={(e) => setReqUniPick(e.target.value)}
+                        className="px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 text-xs"
+                      >
+                        <option value="">{lang === 'ar' ? 'اختر جامعتك' : 'Choose your university'}</option>
+                        {uniList.map((u) => (
+                          <option key={u.id} value={u.id}>{u.name}</option>
+                        ))}
+                      </select>
+                    )}
                     <input
                       value={reqName}
                       onChange={(e) => setReqName(e.target.value)}
@@ -2066,8 +2091,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       ? `لا توجد مقررات لجامعة ${uniScopeName} بعد.`
                       : `No courses for ${uniScopeName} yet.`
                     : lang === 'ar'
-                      ? 'لم نتمكن من مطابقة بريدك بجامعة بعد. اطلب من صاحب الموقع إضافة جامعتك ونطاق بريدها، ثم أعد تحميل الصفحة.'
-                      : 'We could not match your email to a university yet. Ask the site owner to add your university and its email domain, then reload.'}
+                      ? 'مفيش مقررات معروضة لسه. اختار جامعتك فوق وابعت طلب الوصول، وهيظهر بعد الموافقة.'
+                      : 'No courses shown yet. Pick your university above and send the request; they appear once it is approved.'}
                 </div>
               )}
               {coursesForView.map((course) => {
