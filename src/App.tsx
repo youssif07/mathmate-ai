@@ -2348,6 +2348,15 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         )}
         <footer className="mt-10 pb-6 text-center text-[11px] text-slate-500 dark:text-slate-400">
           {lang === 'ar' ? CREDIT.ar : CREDIT.en}
+          {' · '}
+          <a
+            href="privacy.html"
+            target="_blank"
+            rel="noopener"
+            className="underline hover:text-slate-700 dark:hover:text-slate-200"
+          >
+            {lang === 'ar' ? 'سياسة الخصوصية' : 'Privacy Policy'}
+          </a>
         </footer>
       </main>
     </div>

@@ -197,6 +197,16 @@ export default function AuthGate({ children }: AuthGateProps) {
           <p className="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500" dir="rtl">
             {CREDIT_SHORT.ar}
           </p>
+          <p className="pt-1 text-[10px] leading-relaxed">
+            <a
+              href="privacy.html"
+              target="_blank"
+              rel="noopener"
+              className="text-slate-400 underline hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300"
+            >
+              Privacy Policy
+            </a>
+          </p>
         </div>
 
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-4 mb-4">
