@@ -79,7 +79,7 @@ const Tex = ({ text }: { text: string }) => {
 const fmt = (iso: string, ar: boolean) =>
   new Date(iso).toLocaleString(ar ? 'ar-EG' : undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-export default function AskProfessor({ role, lang = 'en' }: { role: string; lang?: 'en' | 'ar' }) {
+export default function AskProfessor({ role, lang = 'en', courseOptions = [] }: { role: string; lang?: 'en' | 'ar'; courseOptions?: { id: string; code: string; name: string }[] }) {
   const ar = lang === 'ar';
   const rank = ({ owner: 4, admin: 3, professor: 2, student: 1 } as Record<string, number>)[String(role || '').toLowerCase()] ?? 1;
   const [professors, setProfessors] = useState<Prof[]>([]);
@@ -252,12 +252,16 @@ export default function AskProfessor({ role, lang = 'en' }: { role: string; lang
             </label>
             <label className="flex flex-col gap-1 text-xs">
               <span className="text-slate-500">{ar ? 'المقرر (اختياري)' : 'Course (optional)'}</span>
-              <input
+              <select
                 value={course}
                 onChange={(e) => setCourse(e.target.value)}
-                placeholder="MAT112"
                 className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
+              >
+                <option value="">{ar ? 'بدون مقرر' : 'No course'}</option>
+                {courseOptions.map((c) => (
+                  <option key={c.id} value={c.code}>{c.code} - {c.name}</option>
+                ))}
+              </select>
             </label>
           </div>
           <label className="flex flex-col gap-1 text-xs">

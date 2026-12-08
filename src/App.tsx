@@ -2112,7 +2112,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
         {activeTab === 'courses' && (
           <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
-            <AskProfessor role={role} lang={lang} />
+            <AskProfessor
+              role={role}
+              lang={lang}
+              courseOptions={coursesForView.map((c) => ({ id: c.id, code: c.code, name: c.name }))}
+            />
           </div>
         )}
 
