@@ -276,7 +276,17 @@ const ArMathBlock = ({ tex, depth = 0 }: { tex: string; depth?: number }) => {
     };
     fit();
     window.addEventListener('resize', fit);
-    return () => window.removeEventListener('resize', fit);
+    // A ResizeObserver re-fits whenever the box itself changes width: the panel can narrow after the
+    // first paint (fonts, sidebar, rotation), and a stale scale would leave the equation clipped.
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && boxRef.current) {
+      ro = new ResizeObserver(() => fit());
+      ro.observe(boxRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', fit);
+      ro?.disconnect();
+    };
   }, [tex, depth]);
 
   if (parts) {
