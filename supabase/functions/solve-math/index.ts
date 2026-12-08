@@ -1446,10 +1446,13 @@ Use the maths words students actually say in Egyptian lecture halls (المشت�
 
 Return ONLY valid JSON with this shape:
 {
-  "intro": "one short sentence in Egyptian Arabic saying what the problem wants",
-  "steps": ["first step in Egyptian Arabic with its formula", "second step", "..."],
-  "closing": "one short sentence confirming the final answer"
-}`;
+  "intro": "one short Arabic sentence saying what the problem wants, with no formula in it",
+  "steps": [{ "text": "one Arabic sentence for this step, with no formula inside it", "math": "the equation for this step, on one line, wrapped as $$...$$" }],
+  "closing": "one short Arabic sentence confirming the final answer, with no formula in it",
+  "closingMath": "the final answer on one line, wrapped as $$...$$"
+}
+Every formula goes in its own "math" field, never inside "text". One formula per step; if a step needs two formulas, split it into two steps.`;
+
       // jsonMode off: the Arabic answer has its own {intro,steps,closing} shape, and the
       // solution verifier would reject it for having no finalAnswer/stepByStep.
       const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);
@@ -1460,16 +1463,59 @@ Return ONLY valid JSON with this shape:
       } catch {
         parsed = { intro: '', steps: [normalizeMathDelimiters(res.text)], closing: '' };
       }
-      const stepsOut = Array.isArray(parsed.steps)
-        ? parsed.steps.map((step: any) => String(step))
+      // Each step travels as {text, math} so the page can put the Arabic sentence on one line and
+      // the equation on its own line under it, instead of wrapping a formula inside the sentence.
+      const rawSteps = Array.isArray(parsed.steps)
+        ? parsed.steps
         : String(parsed.steps || '')
             .split(/\n+/)
             .filter(Boolean);
+      // Models sometimes nest the step fields ({text:{...}}) or name them differently, and a bare
+      // String() of that prints "[object Object]" on the page. Flatten every shape to plain text.
+      const MATH_KEYS = ['math', 'equation', 'formula', 'latex', 'mathLine'];
+      const asText = (v: any): string => {
+        if (v === null || v === undefined) return '';
+        if (typeof v === 'string') return v;
+        if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+        if (Array.isArray(v)) return v.map(asText).filter(Boolean).join(' ');
+        if (typeof v === 'object') {
+          for (const key of ['text', 'ar', 'arabic', 'step', 'sentence', 'value', 'content']) {
+            const inner = asText((v as any)[key]);
+            if (inner.trim()) return inner;
+          }
+          return Object.entries(v)
+            .filter(([k]) => !MATH_KEYS.includes(k))
+            .map(([, val]) => asText(val))
+            .filter(Boolean)
+            .join(' ');
+        }
+        return '';
+      };
+      const asMath = (v: any): string => {
+        if (typeof v === 'string') return v;
+        if (Array.isArray(v)) return v.map(asMath).filter(Boolean).join(' \\\\ ');
+        if (v && typeof v === 'object') {
+          for (const key of MATH_KEYS) {
+            const inner = asMath((v as any)[key]);
+            if (inner.trim()) return inner;
+          }
+        }
+        return '';
+      };
+      const stepsOut = rawSteps.map((step: any) =>
+        step && typeof step === 'object'
+          ? {
+              text: asText((step as any).text !== undefined ? (step as any).text : step),
+              math: asMath((step as any).math !== undefined ? (step as any).math : (step as any).equation),
+            }
+          : { text: asText(step), math: '' },
+      );
       return jsonResponse({
         explanation: {
-          intro: String(parsed.intro || ''),
+          intro: asText(parsed.intro),
           steps: stepsOut,
-          closing: String(parsed.closing || ''),
+          closing: asText(parsed.closing),
+          closingMath: asMath(parsed.closingMath !== undefined ? parsed.closingMath : parsed.finalMath),
         },
         meta: { provider: res.spec!.id, model: res.spec!.model, answeredBy: res.spec!.label, attempts: res.attempts },
       });

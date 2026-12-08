@@ -336,7 +336,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
 
   const explainInArabic = async () => {
     if (!supabase || !currentSolution) return;
-    const key = `${currentSolution.finalAnswer}||${currentSolution.given}`;
+    // v2: the shape changed from plain strings to {text, math}, so a cached entry from the older
+    // shape can never be served to the new renderer.
+    const key = `${currentSolution.finalAnswer}||${currentSolution.given}||v2`;
     const cached = arExplainCache.current[key];
     if (cached) {
       setArExplain({ key, text: cached });
@@ -358,16 +360,19 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       if (error) throw new Error(error.message);
       const payload = data as { explanation?: unknown; error?: string };
       if (payload?.error) throw new Error(payload.error);
-      const raw = payload?.explanation;
+      const raw = payload?.explanation as any;
+      const asStep = (step: any) =>
+        step && typeof step === 'object'
+          ? { text: String(step.text || ''), math: String(step.math || '') }
+          : { text: String(step || ''), math: '' };
       const parsed =
         typeof raw === 'string'
-          ? { intro: '', steps: [raw], closing: '' }
+          ? { intro: '', steps: [{ text: raw, math: '' }], closing: '', closingMath: '' }
           : {
-              intro: String((raw as { intro?: string })?.intro || ''),
-              steps: Array.isArray((raw as { steps?: unknown })?.steps)
-                ? ((raw as { steps: unknown[] }).steps || []).map((step) => String(step))
-                : [],
-              closing: String((raw as { closing?: string })?.closing || ''),
+              intro: String(raw?.intro || ''),
+              steps: Array.isArray(raw?.steps) ? raw.steps.map(asStep) : [],
+              closing: String(raw?.closing || ''),
+              closingMath: String(raw?.closingMath || ''),
             };
       if (!parsed.steps.length && !parsed.intro) throw new Error('The explanation came back empty.');
       const text = JSON.stringify(parsed);
