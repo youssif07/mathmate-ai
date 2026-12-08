@@ -233,7 +233,7 @@ export default function ModelStatus() {
             {stat(
               'PDF / course solves',
               n(upstream.remaining.today_course_solves),
-              `same Google requests; on the router one costs ${n(upstream.costs.course_tokens)} tokens`
+              'same Google requests as a text solve'
             )}
             {!routerRetired &&
               stat(
@@ -481,7 +481,7 @@ export default function ModelStatus() {
 
       <p className="text-[11px] text-slate-500">
         Each row is a real one-token request to that model, made when this page opens. Results are reused for a short
-        window so opening the panel does not spend quota: 10 minutes for the router and the Horde, 15 for OpenRouter,
+        window so opening the panel does not spend quota: 10 minutes for the Horde, 15 for OpenRouter,
         1 hour for Gemini (each Gemini probe costs one of its 20 daily requests). "Check now" forces a fresh probe on
         every row. A model the solver has parked after a real failure reads red with the provider's own message, and
         that row is not re-probed until its cooldown ends. The solve counters count this app's own requests today;

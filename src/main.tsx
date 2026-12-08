@@ -29,6 +29,24 @@ if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
   });
 }
 
+// A deploy replaces the built files, so a page that was already open can ask for a chunk that no
+// longer exists: Vite reports that as vite:preloadError and the screen would otherwise go blank.
+// Reload once so the browser picks up the new build, with a time guard so a genuinely missing file
+// cannot put the page in a reload loop.
+const CHUNK_RELOAD_AT = 'mathmate_chunk_reload_at';
+window.addEventListener('vite:preloadError', (event) => {
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_AT) || 0);
+    if (Date.now() - last > 30000) {
+      event.preventDefault();
+      sessionStorage.setItem(CHUNK_RELOAD_AT, String(Date.now()));
+      window.location.reload();
+    }
+  } catch (_e) {
+    // storage blocked: let the error surface as before
+  }
+});
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     {shareToken ? (
