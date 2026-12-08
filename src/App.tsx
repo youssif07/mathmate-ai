@@ -641,6 +641,19 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [operation, setOperation] = useState<string>('auto');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isSolving, setIsSolving] = useState<boolean>(false);
+  // A student watching a greyed button for forty seconds decides the site is broken. Count the
+  // seconds out loud and say what is happening, so the wait looks like work instead of a hang.
+  const [solveElapsed, setSolveElapsed] = useState<number>(0);
+  useEffect(() => {
+    if (!isSolving) {
+      setSolveElapsed(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setSolveElapsed(0);
+    const id = window.setInterval(() => setSolveElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, [isSolving]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentSolution, setCurrentSolution] = useState<SolutionResult | null>(null);
   // Arabic re-explanation of the solution on screen. It explains the same steps instead of
@@ -2261,6 +2274,36 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   </span>
                 </button>
               </div>
+
+              {isSolving && (
+                <div className="mt-3 flex items-start gap-3 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/70 dark:bg-indigo-950/30 px-4 py-3">
+                  <span className="mt-0.5 w-4 h-4 shrink-0 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-indigo-900 dark:text-indigo-100">
+                      {lang === 'ar'
+                        ? `بنحل المسألة... ${solveElapsed} ثانية`
+                        : `Working on your solution... ${solveElapsed}s`}
+                    </p>
+                    <p className="text-xs text-indigo-700 dark:text-indigo-300">
+                      {lang === 'ar'
+                        ? solveElapsed < 8
+                          ? 'بنختار أفضل مدرّس للسؤال ده.'
+                          : solveElapsed < 20
+                          ? 'الحل المكتوب بياخد وقت أطول من رد الشات. لسه شغالين عليه.'
+                          : solveElapsed < 45
+                          ? 'المدرّسين المجانيين مشغولين دلوقتي، بنجرّب اللي بعده.'
+                          : 'لسه بنحل. استنى على الصفحة دي، الإجابة جاية.'
+                        : solveElapsed < 8
+                        ? 'Picking the best tutor for this question.'
+                        : solveElapsed < 20
+                        ? 'A written solution takes longer than a chat reply. Still working.'
+                        : solveElapsed < 45
+                        ? 'The free tutors are busy right now, so this is taking the next one.'
+                        : 'Still solving. Stay on this page, the answer is still coming.'}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* SOLUTION DISPLAY */}
