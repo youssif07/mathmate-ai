@@ -126,7 +126,12 @@ export default function AuthGate({ children }: AuthGateProps) {
           email: email.trim(),
           password,
           // Kept on the auth user as well, so the name survives even if the profile row is written later.
-          options: { data: { full_name: cleanName } },
+          // The confirmation link has to land inside the app: without this it resolved to the bare
+          // origin, which is a GitHub Pages 404, so a new student could never confirm and sign in.
+          options: {
+            data: { full_name: cleanName },
+            emailRedirectTo: `${window.location.origin}${import.meta.env.BASE_URL || '/'}`,
+          },
         });
         if (signUpError) throw signUpError;
         if (cleanName && data.session) {
