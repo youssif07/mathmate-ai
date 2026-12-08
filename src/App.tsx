@@ -1,6 +1,5 @@
-import React, { useCallback, useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef, lazy, Suspense } from 'react';
 import katex from 'katex';
-import * as pdfjsLib from 'pdfjs-dist';
 import {
   BookOpen,
   Calculator,
@@ -39,19 +38,26 @@ import { CREDIT } from './credit';
 import { splitProblems } from './lib/splitProblems';
 import { MathText } from './lib/mathText';
 import { SolutionBody, ShareBox, HistoryList } from './History';
-import AdminUsers from './AdminUsers';
-import AdminAdmins from './AdminAdmins';
-import PromoCodes from './PromoCodes';
-import KnowledgeBase from './KnowledgeBase';
-import CourseFiles from './CourseFiles';
-import AskProfessor from './AskProfessor';
-import Inbox from './Inbox';
-import Support from './Support';
-import Universities from './Universities';
-import ModelStatus from './ModelStatus';
+// Every page below is its own download, fetched the first time it is opened. Opening the
+// dashboard therefore no longer pulls in the inbox, the admin screens or the PDF tooling.
+const AdminUsers = lazy(() => import('./AdminUsers'));
+const AdminAdmins = lazy(() => import('./AdminAdmins'));
+const PromoCodes = lazy(() => import('./PromoCodes'));
+const KnowledgeBase = lazy(() => import('./KnowledgeBase'));
+const CourseFiles = lazy(() => import('./CourseFiles'));
+const AskProfessor = lazy(() => import('./AskProfessor'));
+const Inbox = lazy(() => import('./Inbox'));
+const Support = lazy(() => import('./Support'));
+const Universities = lazy(() => import('./Universities'));
+const ModelStatus = lazy(() => import('./ModelStatus'));
 
-// Configure PDF.js worker via CDN for zero-config Vite/GitHub Pages compatibility
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
+// PDF parsing is a heavy library and only matters when a student uploads a sheet, so it is
+// fetched at that moment instead of riding along in the first download.
+const loadPdfjs = async () => {
+  const lib = await import('pdfjs-dist');
+  lib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${lib.version}/pdf.worker.min.mjs`;
+  return lib;
+};
 
 interface Course {
   id: string;
@@ -833,6 +839,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
 
   const extractPdfText = async (file: File): Promise<string> => {
     const arrayBuffer = await file.arrayBuffer();
+    const pdfjsLib = await loadPdfjs();
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
     let extracted = '';
     for (let i = 1; i <= pdf.numPages; i++) {
@@ -1570,6 +1577,14 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
       {/* Main Content Workspace */}
       <main className="flex-1 min-w-0 p-5 md:p-8 max-w-6xl mx-auto w-full">
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-16 text-sm text-slate-500">
+              <span className="w-4 h-4 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin me-2" />
+              Loading…
+            </div>
+          }
+        >
         {isGuest && (
           <div className="mb-4 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/40 p-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-indigo-800 dark:text-indigo-200">
@@ -2794,6 +2809,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
             {lang === 'ar' ? 'المساعدة والدعم' : 'Help & Support'}
           </button>
         </footer>
+        </Suspense>
       </main>
     </div>
   );

@@ -194,7 +194,9 @@ const callOpenAiChat = async (opts: {
   const res = await fetchWithTimeout(url, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${opts.apiKey}`,
+      // A few free endpoints are open and refuse a bogus bearer, so the key "none" means
+      // "send no auth header at all" instead of inventing a token.
+      ...(opts.apiKey && opts.apiKey !== 'none' ? { Authorization: `Bearer ${opts.apiKey}` } : {}),
       'Content-Type': 'application/json',
       ...(opts.extraHeaders || {}),
     },
