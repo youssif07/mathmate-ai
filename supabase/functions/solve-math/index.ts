@@ -209,7 +209,7 @@ const CHAIN_BUDGET_MS = 80000;
 const MIN_ATTEMPT_MS = 6000;
 // A solve is capped at 30 seconds. Past that the student gets a fast, honest "try again" instead of a
 // late answer: a solution nobody is still waiting for is worth less than the next attempt.
-const SOLVE_DEADLINE_MS = 24000;
+const SOLVE_DEADLINE_MS = 27000;
 // The deadline governs, not a pass count: a slow success beats a fast failure. The pass count is
 // only a safety net against a loop that somehow never sleeps, and the gap between passes is what
 // the provider itself asks for.
