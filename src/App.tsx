@@ -642,17 +642,23 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   // Install prompt. It is only offered when the browser says the app can be installed, it never
   // pops up by itself, and a person who says no is not asked again on this device.
   const [installPrompt, setInstallPrompt] = useState<any>(null);
+  // The browser's install prompt can only be shown once. After it has been used (accepted or
+  // dismissed) the button stays on screen and explains the manual route instead of vanishing.
+  const [installSpent, setInstallSpent] = useState(false);
+  const [installHint, setInstallHint] = useState(false);
+  const [installBusy, setInstallBusy] = useState(false);
   useEffect(() => {
     const onPrompt = (event: Event) => {
       event.preventDefault();
-      try {
-        if (localStorage.getItem('mathmate_install_dismissed') === '1') return;
-      } catch {
-        // storage blocked: still offer it
-      }
       setInstallPrompt(event);
+      setInstallSpent(false);
+      setInstallHint(false);
     };
-    const onInstalled = () => setInstallPrompt(null);
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      setInstallSpent(false);
+      setInstallHint(false);
+    };
     window.addEventListener('beforeinstallprompt', onPrompt);
     window.addEventListener('appinstalled', onInstalled);
     return () => {
@@ -662,21 +668,33 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   }, []);
 
   const installApp = async () => {
+    if (installBusy) return;
     const prompt = installPrompt;
-    if (!prompt) return;
-    setInstallPrompt(null);
+    if (!prompt) {
+      // no prompt left to show: tell the student how to install it themselves
+      setInstallHint(true);
+      return;
+    }
+    setInstallBusy(true);
     try {
       prompt.prompt();
       const choice = await prompt.userChoice;
-      if (!choice || choice.outcome !== 'accepted') {
-        try {
-          localStorage.setItem('mathmate_install_dismissed', '1');
-        } catch {
-          // ignore
-        }
+      if (choice && choice.outcome === 'accepted') {
+        setInstallPrompt(null);
+        setInstallSpent(false);
+        setInstallHint(false);
+      } else {
+        // dismissed: keep the button and point at the browser menu
+        setInstallPrompt(null);
+        setInstallSpent(true);
+        setInstallHint(true);
       }
     } catch {
-      // the browser withdrew the prompt; nothing to do
+      setInstallPrompt(null);
+      setInstallSpent(true);
+      setInstallHint(true);
+    } finally {
+      setInstallBusy(false);
     }
   };
   // Which provider/model actually answered the last solve, straight from the server.
@@ -1509,13 +1527,23 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
             </span>
           </div>
 
-          {installPrompt && (
-            <button
-              onClick={() => void installApp()}
-              className="mb-2 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700"
-            >
-              <span>{lang === 'ar' ? 'ثبّت التطبيق على الموبايل' : 'Install app'}</span>
-            </button>
+          {(installPrompt || installSpent) && (
+            <div className="mb-2">
+              <button
+                onClick={() => void installApp()}
+                disabled={installBusy}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 disabled:opacity-70"
+              >
+                <span>{lang === 'ar' ? 'ثبّت التطبيق على الموبايل' : 'Install app'}</span>
+              </button>
+              {installHint && (
+                <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                  {lang === 'ar'
+                    ? 'لو المتصفح مش بيعرض التثبيت تاني، افتح قائمة المتصفح (⋮) واختار «إضافة إلى الشاشة الرئيسية».'
+                    : 'If the browser does not show the install prompt again, open the browser menu (⋮) and choose "Add to Home screen".'}
+                </p>
+              )}
+            </div>
           )}
 
           <div className="flex items-center gap-2">
