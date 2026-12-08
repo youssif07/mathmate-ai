@@ -287,7 +287,9 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
     await loadThreads();
   };
 
-  const label = (t: Thread) => t.other_name || t.other_email || (ar ? 'بدون اسم' : 'No name');
+  // Never print an address: a name, or the role, but not the email.
+  const label = (t: Thread) =>
+    t.other_name || (t.i_am_professor ? (ar ? 'طالب' : 'Student') : ar ? 'فريق MathMate' : 'MathMate Team');
   const roleTag = (r: string) =>
     r === 'owner' || r === 'admin'
       ? ar ? 'إدارة' : 'Admin'
@@ -339,7 +341,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
             <option value="">{ar ? 'اختر الدكتور' : 'Choose a professor'}</option>
             {profs.map((p) => (
               <option key={p.user_id} value={p.user_id}>
-                {(p.full_name ? `${p.full_name} - ` : '') + (p.email || '')}
+                {p.full_name || (ar ? 'دكتور' : 'Professor')}
               </option>
             ))}
           </select>
@@ -399,7 +401,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
               <option value="">{ar ? 'اختر المستلم' : 'Choose a recipient'}</option>
               {(audience === 'professor' ? professors : others).map((p) => (
                 <option key={p.user_id} value={p.user_id}>
-                  {(p.full_name ? `${p.full_name} - ` : '') + (p.email || '')}
+                  {p.full_name || (p.role === 'professor' ? (ar ? 'دكتور' : 'Professor') : ar ? 'طالب' : 'Student')}
                 </option>
               ))}
             </select>

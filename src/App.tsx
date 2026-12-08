@@ -393,6 +393,15 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const canProfessorKB = String(role || '').toLowerCase() === 'professor' || isOwner;
   // A guest is a visitor using the free trial: no account, two solves, counted on the server.
   const isGuest = String(role || '').toLowerCase() === 'guest';
+  // Addresses stay out of the interface; the role is what people see.
+  const roleLabel =
+    role === 'owner' || role === 'admin'
+      ? 'MathMate Team'
+      : role === 'professor'
+        ? 'Professor'
+        : isGuest
+          ? 'Guest'
+          : 'Student';
   const [guestLeft, setGuestLeft] = useState<number | null>(null);
   const guestToken = (() => {
     try {
@@ -1111,7 +1120,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           <Menu className="w-5 h-5" />
           <span>MathMate AI</span>
         </button>
-        <span className="text-[11px] font-medium text-slate-500 truncate max-w-[55%]">{myName || userEmail}</span>
+        <span className="text-[11px] font-medium text-slate-500 truncate max-w-[55%]">{myName || roleLabel}</span>
       </div>
 
       {/* Sidebar Navigation */}
@@ -1221,8 +1230,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   <span className="block truncate font-semibold text-slate-700 dark:text-slate-200">
                     {myName || (lang === 'ar' ? 'أضف اسمك' : 'Add your name')}
                   </span>
-                  <span className="block truncate text-[10px] text-slate-500" title={userEmail}>
-                    {userEmail}
+                  <span className="block truncate text-[10px] text-slate-500">
+                    {roleLabel}
                   </span>
                 </span>
                 <button

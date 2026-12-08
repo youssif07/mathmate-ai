@@ -243,9 +243,9 @@ export default function AskProfessor({ role, lang = 'en' }: { role: string; lang
                 onChange={(e) => setTarget(e.target.value)}
                 className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                {professors.map((p) => (
+                {professors.map((p, i) => (
                   <option key={p.user_id} value={p.user_id}>
-                    {p.email}
+                    {professors.length > 1 ? `${ar ? 'دكتور' : 'Professor'} ${i + 1}` : ar ? 'دكتور' : 'Professor'}
                   </option>
                 ))}
               </select>
@@ -317,7 +317,7 @@ export default function AskProfessor({ role, lang = 'en' }: { role: string; lang
             >
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold truncate">
-                  {rank >= 2 ? t.student_email || (ar ? 'طالب' : 'student') : t.professor_email || (ar ? 'دكتور' : 'professor')}
+                  {rank >= 2 ? (ar ? 'طالب' : 'Student') : (ar ? 'دكتور' : 'Professor')}
                 </span>
                 {t.unread && <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 shrink-0" />}
                 <span
@@ -346,7 +346,7 @@ export default function AskProfessor({ role, lang = 'en' }: { role: string; lang
             <>
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold">
-                  {rank >= 2 ? open.student_email : open.professor_email}
+                  {rank >= 2 ? (ar ? 'طالب' : 'Student') : (ar ? 'دكتور' : 'Professor')}
                   {open.course_id ? ` · ${open.course_id}` : ''}
                 </span>
                 <span className={`font-bold uppercase ${open.status === 'answered' ? 'text-emerald-600' : 'text-amber-600'}`}>
