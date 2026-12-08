@@ -250,7 +250,31 @@ const texUnbalanced = (tex: string): boolean => {
   return count(/\\left/g) !== count(/\\right/g) || count(/\{/g) !== count(/\}/g);
 };
 
+// The model also emits markdown bold (**Match coefficients**), which used to print its asterisks.
+const renderBoldText = (text: string, keyBase: string) =>
+  text
+    .split(/(\*\*[^*]+\*\*)/g)
+    .filter((seg) => seg !== '')
+    .map((seg, i) =>
+      seg.startsWith('**') && seg.endsWith('**') && seg.length > 4 ? (
+        <strong key={`${keyBase}b${i}`}>{seg.slice(2, -2)}</strong>
+      ) : (
+        <span key={`${keyBase}t${i}`}>{seg}</span>
+      ),
+    );
+
 const renderBareMathLine = (line: string) => {
+  // Bold markers span several whitespace tokens, so split them out before tokenising.
+  const boldParts = line.split(/(\*\*[^*]+\*\*)/g);
+  if (boldParts.length > 1) {
+    return boldParts.map((seg, k) =>
+      seg.startsWith('**') && seg.endsWith('**') && seg.length > 4 ? (
+        <strong key={`b${k}`}>{renderBareMathLine(seg.slice(2, -2))}</strong>
+      ) : (
+        <span key={`p${k}`}>{renderBareMathLine(seg)}</span>
+      ),
+    );
+  }
   const tokens = line.split(/(\s+)/);
   const nodes: any[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
@@ -320,7 +344,7 @@ function MathText({ text }: { text: string }) {
             </span>
           );
         }
-        return <span key={idx}>{part}</span>;
+        return <span key={idx}>{renderBoldText(part, `x${idx}`)}</span>;
       })}
     </span>
   );
@@ -338,6 +362,8 @@ const tabFromHash = (): Tab => {
 export default function App({ userEmail = '', onSignOut, role = 'student', roleReady = true }: { userEmail?: string; onSignOut?: () => void; role?: string; roleReady?: boolean } = {}) {
   // Unread count for the Ask a professor section, so the nav shows a badge without opening the page.
   const [askUnread, setAskUnread] = useState(0);
+  // Unread Inbox threads, for the same reason: the badge should show before the page is opened.
+  const [inboxUnread, setInboxUnread] = useState(0);
   // The name the person signed up with, shown as a greeting. Existing accounts have none yet.
   // Which university this person belongs to, resolved from their email domain on the server.
   const [myUni, setMyUni] = useState<{ id: string; name: string; name_ar: string | null } | null>(null);
@@ -417,12 +443,19 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     const tick = async () => {
       const r = await supabase!.rpc('ask_unread');
       if (alive && !r.error) setAskUnread(Number(r.data || 0));
+      const u = await supabase!.rpc('inbox_unread');
+      if (alive && !u.error) setInboxUnread(Number(u.data || 0));
     };
     void tick();
     const id = window.setInterval(() => void tick(), 120000);
+    // A new inbox message updates the badge straight away instead of waiting for the interval.
+    const badgeChannel = supabase!.channel('inbox-badge')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'professor_messages' }, () => void tick())
+      .subscribe();
     return () => {
       alive = false;
       window.clearInterval(id);
+      void supabase!.removeChannel(badgeChannel);
     };
   }, [userEmail]);
 
@@ -1181,6 +1214,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 >
                   <Icon className="w-4 h-4" />
                   <span className="whitespace-nowrap">{lang === 'ar' ? item.labelAr : item.labelEn}</span>
+                  {item.id === 'inbox' && inboxUnread > 0 && (
+                    <span className="ml-auto min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
+                      {inboxUnread > 9 ? '9+' : inboxUnread}
+                    </span>
+                  )}
                   {item.id === 'courses' && askUnread > 0 && (
                     <span className="ml-auto min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
                       {askUnread > 9 ? '9+' : askUnread}

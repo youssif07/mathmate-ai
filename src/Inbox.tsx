@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import katex from 'katex';
 import { Inbox as InboxIcon, Send, RefreshCw, Users, Megaphone } from 'lucide-react';
 import { supabase } from './lib/supabase';
@@ -82,6 +82,10 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   const [reply, setReply] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
+  // Realtime handlers are registered once, so they read the open thread from a ref, not a closure.
+  const openIdRef = useRef('');
+  const openThreadRef = useRef<(id: string) => void>(() => {});
+  const [live, setLive] = useState(false);
   const [err, setErr] = useState('');
 
   const [profs, setProfs] = useState<{ user_id: string; full_name: string | null; email: string | null }[]>([]);
@@ -103,6 +107,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   }, [ar]);
 
   const openThread = useCallback(async (id: string) => {
+    openIdRef.current = id;
     setOpenId(id);
     setErr('');
     const { data, error } = await db.rpc('ask_thread', { p_thread_id: id });
@@ -117,6 +122,29 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
 
   useEffect(() => {
     void loadThreads();
+  }, [loadThreads]);
+
+  useEffect(() => {
+    openThreadRef.current = (id: string) => void openThread(id);
+  }, [openThread]);
+
+  // Live updates: a new message from the other side shows up without a reload, in the list and
+  // in the open thread. Cleaned up when the page unmounts.
+  useEffect(() => {
+    if (!supabase) return;
+    const channel = db
+      .channel('inbox-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'professor_messages' }, () => {
+        void loadThreads();
+        if (openIdRef.current) openThreadRef.current(openIdRef.current);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'professor_threads' }, () => {
+        void loadThreads();
+      })
+      .subscribe((status) => setLive(status === 'SUBSCRIBED'));
+    return () => {
+      void db.removeChannel(channel);
+    };
   }, [loadThreads]);
 
   useEffect(() => {
@@ -265,13 +293,18 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
               : 'Every message between you and your professors or the admin team, on the site instead of email.'}
           </p>
         </div>
-        <button
-          onClick={() => void loadThreads()}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          {ar ? 'تحديث' : 'Refresh'}
-        </button>
+        <div className="flex items-center gap-2">
+          <span className={`text-[10px] font-semibold ${live ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
+            {live ? (ar ? 'مباشر' : 'Live') : ar ? 'جارٍ الاتصال' : 'Connecting'}
+          </span>
+          <button
+            onClick={() => void loadThreads()}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            {ar ? 'تحديث' : 'Refresh'}
+          </button>
+        </div>
       </div>
 
       {!staff && !isProf && (
