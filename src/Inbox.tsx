@@ -74,6 +74,8 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   const ar = lang === 'ar';
   const db = supabase as NonNullable<typeof supabase>;
   const staff = ['owner', 'admin'].includes(role);
+  // A professor answers in their threads; asking a professor is the student side only.
+  const isProf = role === 'professor';
   const [threads, setThreads] = useState<Thread[]>([]);
   const [openId, setOpenId] = useState<string>('');
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -118,14 +120,14 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   }, [loadThreads]);
 
   useEffect(() => {
-    if (staff) return;
+    if (staff || isProf) return;
     void (async () => {
       const { data } = await db.rpc('ask_professors');
       const list = (data || []) as { user_id: string; full_name: string | null; email: string | null }[];
       setProfs(list);
       setAskTo((t) => t || list[0]?.user_id || '');
     })();
-  }, [staff]);
+  }, [staff, isProf]);
 
   useEffect(() => {
     if (!staff) return;
@@ -267,7 +269,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
         </button>
       </div>
 
-      {!staff && (
+      {!staff && !isProf && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
           <div className="flex items-center gap-2 text-sm font-bold">
             <Send className="w-4 h-4 text-indigo-600" />
