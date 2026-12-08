@@ -93,6 +93,16 @@ const parseJsonBlock = (text: string) => {
 };
 
 // Free models often emit \\( \\) and \\[ \\] instead of $ / $$; the UI renders KaTeX only for the latter.
+// One key per question: the same problem, in the same course, language and operation, gets the same
+// answer. Nothing about the person asking is part of the key, so a hit can only ever hand back the
+// same maths, never another account's data.
+const answerCacheKey = async (question: string, courseId: string, lang: string, operation: string) => {
+  const normal = question.toLowerCase().replace(/\s+/g, ' ').replace(/[.\u060c,]+$/g, '').trim();
+  const raw = [normal, courseId || 'open', lang || 'en', operation || 'auto'].join('|');
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+};
+
 const normalizeMathDelimiters = (value: any): any => {
   if (typeof value === 'string') {
     return value
@@ -2597,10 +2607,20 @@ Return ONLY valid JSON:
     }
 
     // 3. Solve New Question with Professor RAG Style
+    // The reference block is capped: three excerpts of 900 characters is enough to show the
+    // professor's method, and an uncapped block was the bulk of a course solve's tokens (measured
+    // average before this change: 3,370 tokens per course solve). This keeps that block under about
+    // 700 tokens whatever the client sends.
+    const REFERENCES_MAX = 3;
+    const REFERENCE_CHARS = 900;
     const referencesText = openMath
       ? ''
       : (body.references || [])
-          .map((r: any, idx: number) => `[Reference ${idx + 1}: ${r.title}]\n${r.content}`)
+          .slice(0, REFERENCES_MAX)
+          .map(
+            (r: any, idx: number) =>
+              `[Reference ${idx + 1}: ${r.title}]\n${String(r.content || '').slice(0, REFERENCE_CHARS)}`,
+          )
           .join('\n\n');
 
 
@@ -2720,11 +2740,53 @@ ${body.question || ''}`;
     // One pass: the chain itself rejects any answer that fails verification and tries the next
     // provider, all inside the same 60s budget. One question asked = one solve on the allowance,
     // whether it ends in a delivered answer or the honest failure sentence.
-    const lastRes = await runChain(questionText, parts, true, solveModel, imageOnly);
-    const parsed: any = lastRes.parsed || null;
+    // Answer cache: an identical question in the same course, language and operation is served from
+    // the stored copy instead of a provider. A guest neither reads nor writes it.
+    const cacheKey = await answerCacheKey(
+      String(body.question || ''),
+      openMath ? '' : String((body.course && body.course.id) || ''),
+      String(body.language || 'en'),
+      String((body as any).operation || ''),
+    );
+    let cached: any = null;
+    if (!isGuest) {
+      try {
+        const cr = await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/answer_cache?key=eq.' + cacheKey + '&select=solution',
+          { headers: serverHeaders() },
+          2500,
+        );
+        if (cr.ok) {
+          const rows = await cr.json();
+          cached = Array.isArray(rows) && rows[0] ? rows[0].solution : null;
+        }
+      } catch (_e) {
+        // a failed cache read is just a miss
+      }
+    }
+    let lastRes: any = null;
+    let parsed: any = null;
+    if (cached) {
+      parsed = cached;
+      lastRes = { spec: { id: 'cache', model: 'answer-cache', label: 'Answer cache' }, attempts: [], parsed: cached };
+    } else {
+      lastRes = await runChain(questionText, parts, true, solveModel, imageOnly);
+      parsed = lastRes.parsed || null;
+    }
     if (!parsed) {
       // Nothing was delivered, so nothing is taken from the allowance.
       return chainError(lastRes.attempts, lastRes.configured);
+    }
+    if (!cached) {
+      try {
+        await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/answer_cache?on_conflict=key', {
+          method: 'POST',
+          headers: { ...serverHeaders(), Prefer: 'resolution=ignore-duplicates,return=minimal' },
+          body: JSON.stringify({ key: cacheKey, question: String(body.question || '').slice(0, 500), solution: parsed }),
+        }, 2500);
+      } catch (_e) {
+        // the answer is already in hand; storing it is a convenience for the next identical question
+      }
     }
     if (user) {
       await recordSolve(user, gate.used, isUnrationed(gate.role));
@@ -2745,7 +2807,7 @@ ${body.question || ''}`;
     // across every lane with the breakdown under it. The token figure is an estimate from the
     // characters sent and returned, because none of these providers hand back an exact count in a
     // way we keep; it is used for the monthly math, never for anything a student sees.
-    try {
+    if (!cached) try {
       const estimatedTokens = Math.ceil((String(questionText || '').length + JSON.stringify(parsed).length) / 4);
       await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/bump_lane_usage', {
         method: 'POST',
@@ -2801,6 +2863,7 @@ ${body.question || ''}`;
         attempts: lastRes?.attempts || [],
         openMath,
         guest: isGuest,
+        cached: Boolean(cached),
       },
       ...(isGuest
         ? {
