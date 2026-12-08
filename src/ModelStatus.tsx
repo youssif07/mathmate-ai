@@ -161,6 +161,11 @@ export default function ModelStatus() {
     .filter((l) => statusOf(l) === 'fail' && !quotaSpent(l) && !usedUp(l))
     .map((l) => l.label);
   const unkeyedLanes = capped.filter((l) => statusOf(l) === 'unconfigured').map((l) => l.label);
+  // One number for the whole page: this list is the same lanes and the same arithmetic as the
+  // estimate above, so the headline and the breakdown can never disagree.
+  const servingList = countable
+    .map((l) => ({ label: l.label, left: Math.max((l.daily_limit as number) - l.solves, 0) }))
+    .sort((a, b) => b.left - a.left);
   const monthlyLanes = countable.filter((l) => l.reset_period === 'month');
   const dailyLanes = countable.filter((l) => l.reset_period !== 'month');
   const dailyCapSum = dailyLanes.reduce((sum, l) => sum + (l.daily_limit as number), 0);
@@ -311,7 +316,7 @@ export default function ModelStatus() {
           </div>
 
           <p className="text-[11px] text-slate-500">
-            Left today across every lane with a hard cap: {n(upstream.capacity?.remaining_today ?? 0)} solves. Google
+            Left today across every lane with a hard cap: {n(todayLeft)} solves. Google
             and OpenRouter share one pool, {n(upstream.remaining.today_text_solves)} left of it, and Groq, Cloudflare
             and Cohere each carry their own allowance in the table below.
             {routerRetired ? '' : ' The router budget is separate and runs on tokens for the whole month.'}
@@ -329,9 +334,9 @@ export default function ModelStatus() {
             <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-700 dark:text-amber-300">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                {n(upstream.capacity?.remaining_today ?? 0)} solves left today from the lanes that can answer
-                {upstream.capacity?.serving?.length
-                  ? ': ' + upstream.capacity.serving.map((s) => s.label + ' (' + n(s.remaining) + ')').join(', ')
+                {n(todayLeft)} solves left today from the lanes that can answer
+                {servingList.length
+                  ? ': ' + servingList.map((s) => s.label + ' (' + n(s.left) + ')').join(', ')
                   : ''}
                 .{' '}
                 {!routerRetired &&
