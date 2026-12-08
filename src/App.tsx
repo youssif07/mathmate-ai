@@ -589,10 +589,19 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     };
   }, []);
 
+  // Courses are scoped to the viewer's university. Staff can switch which university they look at.
+  const staffViewer = canProfessorKB || isAdmin;
+  const uniScopeId = staffViewer ? uniPick || myUni?.id || courses[0]?.universityId || uniList[0]?.id || '' : myUni?.id || '';
+  const uniScopedCourses = uniScopeId ? courses.filter((c) => c.universityId === uniScopeId) : [];
+  // The selected university decides the list, for staff and students alike. There is no fallback
+  // to every course: picking a university must never show another university's material.
+  const coursesForView = uniScopedCourses;
+  const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
+
   const activeCourse =
     selectedCourseId === OPEN_MATH_ID
       ? OPEN_MATH_COURSE
-      : courses.find((c) => c.id === selectedCourseId) || courses[0];
+      : coursesForView.find((c) => c.id === selectedCourseId) || coursesForView[0] || OPEN_MATH_COURSE;
   const isOpenMath = activeCourse.id === OPEN_MATH_ID;
 
   const extractPdfText = async (file: File): Promise<string> => {
@@ -1053,14 +1062,6 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
     setNewCourseCode('');
   };
 
-  // Courses are scoped to the viewer's university. Staff can switch which university they look at.
-  const staffViewer = canProfessorKB || isAdmin;
-  const uniScopeId = staffViewer ? uniPick || myUni?.id || courses[0]?.universityId || uniList[0]?.id || '' : myUni?.id || '';
-  const uniScopedCourses = uniScopeId ? courses.filter((c) => c.universityId === uniScopeId) : [];
-  // The selected university decides the list, for staff and students alike. There is no fallback
-  // to every course: picking a university must never show another university's material.
-  const coursesForView = uniScopedCourses;
-  const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
 
   // An owner must never see the student shell, even for a moment: wait for the database's answer
   // about the role before painting the page.
@@ -1582,7 +1583,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       {lang === 'ar' ? 'Open Math: أي مسألة رياضية' : 'Open Math: any maths problem'}
                     </option>
                     <optgroup label={lang === 'ar' ? 'المقررات' : 'Courses'}>
-                      {courses.map((c) => (
+                      {coursesForView.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.code} — {c.name}
                         </option>
