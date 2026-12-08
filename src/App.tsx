@@ -246,11 +246,10 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       }
       const s = await supabase!.rpc('my_sheets_access');
       if (alive && !s.error) setSheetsOk(Boolean(s.data));
-      const staff = ['professor', 'owner', 'admin'].includes(String(role || '').toLowerCase());
-      if (staff) {
-        const l = await supabase!.rpc('universities_list');
-        if (alive && !l.error) setUniList(((l.data || []) as { id: string; name: string }[]).map((u) => ({ id: u.id, name: u.name })));
-      }
+      // Everyone gets the university list: a student whose email matches none needs it to pick the
+      // university they are asking access to. The server hides domains from non-staff.
+      const l = await supabase!.rpc('universities_list');
+      if (alive && !l.error) setUniList(((l.data || []) as { id: string; name: string }[]).map((u) => ({ id: u.id, name: u.name })));
     })();
     return () => {
       alive = false;
