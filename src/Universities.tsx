@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Building2, Check, Pencil, Plus, RefreshCw, X, AlertTriangle } from 'lucide-react';
 import { supabase } from './lib/supabase';
 
@@ -31,6 +31,9 @@ export default function Universities({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // The edit form renders above the table, so on a phone the row that was tapped can be far below
+  // it. Bring the form into view when it opens, otherwise the tap looks like it did nothing.
+  const formRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -42,6 +45,15 @@ export default function Universities({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!showForm) return;
+    const el = formRef.current;
+    if (!el) return;
+    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const first = el.querySelector('input') as HTMLInputElement | null;
+    first?.focus({ preventScroll: true });
+  }, [showForm, form.id]);
 
   const startNew = () => {
     setForm({ ...emptyForm });
@@ -164,7 +176,7 @@ export default function Universities({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
       </div>
 
       {showForm && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+        <div ref={formRef} className="scroll-mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div className="text-sm font-bold">{form.id ? (ar ? 'تعديل جامعة' : 'Edit university') : ar ? 'جامعة جديدة' : 'New university'}</div>
             <button onClick={() => setShowForm(false)} className="text-slate-400 hover:text-slate-600">
