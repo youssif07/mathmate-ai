@@ -468,7 +468,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
             <table className="w-full text-xs">
               <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500">
                 <tr>
-                  <th className="text-left px-2 py-2 font-semibold">{t('Email', 'البريد')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Name', 'الاسم')}</th>
                   <th className="text-left px-2 py-2 font-semibold">{t('Role', 'الدور')}</th>
                   <th className="text-left px-2 py-2 font-semibold">{t('Tier', 'الفئة')}</th>
                   <th className="text-left px-2 py-2 font-semibold">{t('Used today', 'المستخدم اليوم')}</th>
