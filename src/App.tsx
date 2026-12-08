@@ -1051,13 +1051,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
   const staffViewer = canProfessorKB || isAdmin;
   const uniScopeId = staffViewer ? uniPick || myUni?.id || courses[0]?.universityId || uniList[0]?.id || '' : myUni?.id || '';
   const uniScopedCourses = uniScopeId ? courses.filter((c) => c.universityId === uniScopeId) : [];
-  // Staff keep something on screen for every university. A student only ever sees their own
-  // university's courses: granting a university must not fall back to every course on the site.
-  const coursesForView = staffViewer
-    ? uniScopedCourses.length
-      ? uniScopedCourses
-      : courses
-    : uniScopedCourses;
+  // The selected university decides the list, for staff and students alike. There is no fallback
+  // to every course: picking a university must never show another university's material.
+  const coursesForView = uniScopedCourses;
   const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
 
   // An owner must never see the student shell, even for a moment: wait for the database's answer
@@ -2045,13 +2041,6 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     : lang === 'ar'
                       ? 'لم يتم التعرف على جامعتك من بريدك بعد'
                       : 'Your university is not matched from your email yet'}
-                  {staffViewer && !uniScopedCourses.length && courses.length > 0 && (
-                    <span className="ms-1">
-                      {lang === 'ar'
-                        ? '· لا توجد مقررات لهذه الجامعة بعد، فالمعروض المقررات المحمّلة حالياً'
-                        : '· this university has no courses yet, so the courses already loaded are shown'}
-                    </span>
-                  )}
                 </p>
               </div>
               {staffViewer && uniList.length > 0 && (
