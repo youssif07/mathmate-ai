@@ -202,6 +202,11 @@ const HEAD_TIMEOUT_MS = 15000;
 // Hard ceiling for the whole chain: no single dead provider can eat the visitor's whole wait.
 const CHAIN_BUDGET_MS = 80000;
 const MIN_ATTEMPT_MS = 6000;
+// The app gives up on a solve at 100s. A second pass over the chain has to fit inside what is left of
+// that, so it gets a short budget of its own and is skipped outright when the first pass used it all.
+const SOLVE_DEADLINE_MS = 95000;
+const SECOND_PASS_DELAY_MS = 2000;
+const SECOND_PASS_MAX_MS = 20000;
 // The Horde is the overflow path and is slow by nature; it always gets at least this long.
 const LAST_PROVIDER_MIN_MS = 30000;
 
@@ -431,6 +436,14 @@ const msUntilMonthlyReset = () => {
 const markCooldown = async (spec: ProviderSpec, message: string, msOverride?: number) => {
   const key = serverKey();
   if (!key) return;
+  // A provider refusing the request because of what we sent (an empty prompt, a malformed body) says
+  // nothing about the lane's health. Parking on one of those took our best lane out for ten minutes
+  // and turned a single bad request into "the tutor is busy" for everyone. Only park on a reason that
+  // means the lane itself is unwell.
+  if (/empty input|empty prompt|prompt is empty|contents must not be empty|invalid argument|invalid json payload/i.test(message)) {
+    console.error(`solve-math: ${spec.id}:${spec.model} refused the request shape, not parked: ${message}`);
+    return;
+  }
   // Two different limits used to be parked the same way, and that was the bug: a "try again in 10s"
   // tokens-per-minute limit took the lane out for the rest of the day. A per-minute limit now parks
   // the lane only for the wait the provider names; only a real daily or monthly allowance waits for
@@ -1409,14 +1422,19 @@ Deno.serve(async (req) => {
       jsonMode: boolean,
       preferredModelId: string,
       imageOnly: boolean,
+      opts?: { budgetMs?: number; retryIds?: Set<string> },
     ) => {
       const chain = await buildProviderChain(preferredId, preferredModelId, imageOnly);
       const attempts: { provider: string; error: string }[] = [];
-      const deadline = Date.now() + CHAIN_BUDGET_MS;
+      const tried: string[] = [];
+      const deadline = Date.now() + (opts?.budgetMs ?? CHAIN_BUDGET_MS);
       const cooldowns = await loadCooldowns();
       for (const spec of chain) {
-        const cooling = cooldowns[spec.id + ':' + spec.model];
-        if (cooling && cooling > Date.now()) {
+        const laneId = spec.id + ':' + spec.model;
+        const cooling = cooldowns[laneId];
+        // A lane parked by this very pass is retried on the second pass: the park was written seconds
+        // ago and says nothing about the next ten seconds.
+        if (cooling && cooling > Date.now() && !(opts?.retryIds && opts.retryIds.has(laneId))) {
           attempts.push({ provider: spec.label, error: 'skipped: cooling down until ' + new Date(cooling).toISOString() });
           continue;
         }
@@ -1426,6 +1444,7 @@ Deno.serve(async (req) => {
           continue;
         }
         const isLast = spec === chain[chain.length - 1];
+        tried.push(laneId);
         await bumpProviderRequest(spec.id, spec.model);
         const cap = spec.timeoutMs ?? PROVIDER_TIMEOUT_MS;
         const attemptTimeout = Math.min(
@@ -1500,7 +1519,7 @@ Deno.serve(async (req) => {
             continue;
           }
           console.log(`solve-math: answered by ${spec.id}:${spec.model}`);
-          return { text, parsed: verdict.parsed, spec, attempts, configured: chain.length > 0 };
+          return { text, parsed: verdict.parsed, spec, attempts, tried, configured: chain.length > 0 };
         } catch (err) {
           const rawMessage = err instanceof Error ? err.message : String(err);
           const message = /abort/i.test(rawMessage) ? 'took too long to answer (timed out)' : rawMessage;
@@ -1509,7 +1528,45 @@ Deno.serve(async (req) => {
           console.error(`solve-math: ${spec.id} failed: ${message}`);
         }
       }
-      return { text: '', parsed: null, spec: null, attempts, configured: chain.length > 0 };
+      return { text: '', parsed: null, spec: null, attempts, tried, configured: chain.length > 0 };
+    };
+
+    // Every lane failing at once is usually a bad minute rather than a dead site: a burst of 429s, a
+    // provider hiccup, or three models answering rubbish to the same question at the same moment. One
+    // more pass over the same lanes a couple of seconds later costs nothing when it works, and it is
+    // the difference between a student getting an answer and being told the tutor is busy.
+    const TRANSIENT_FAILURE =
+      /429|rate limit|timed out|took too long|wrong answer shape|empty answer|high demand|\b50[234]\b|abort|fetch failed|network|socket|ECONN|connection refused|error sending request|error trying to connect|no worker|internal/i;
+    const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const runChainTwice = async (
+      prompt: string,
+      parts: any[],
+      jsonMode: boolean,
+      preferredModelId: string,
+      imageOnly: boolean,
+    ) => {
+      const startedAt = Date.now();
+      const first = await runChain(prompt, parts, jsonMode, preferredModelId, imageOnly);
+      if (first.parsed) return first;
+      // Lanes that were already parked before this request started are not the ones to retry, and a
+      // failure that is not transient (a dead model, a bad key) will fail the same way twice.
+      const realFails = first.attempts.filter((a) => !/^skipped:/.test(a.error));
+      if (!realFails.length || !realFails.every((a) => TRANSIENT_FAILURE.test(a.error))) return first;
+      const room = SOLVE_DEADLINE_MS - (Date.now() - startedAt);
+      if (room < 8000) return first;
+      await sleepMs(SECOND_PASS_DELAY_MS);
+      const second = await runChain(prompt, parts, jsonMode, preferredModelId, imageOnly, {
+        budgetMs: Math.min(SECOND_PASS_MAX_MS, room),
+        retryIds: new Set(first.tried),
+      });
+      return {
+        ...second,
+        attempts: [
+          ...first.attempts,
+          { provider: 'second pass', error: 'every lane failed on a reason that can clear, so the chain was run again' },
+          ...second.attempts,
+        ],
+      };
     };
 
     // Image questions need a vision model, and only Gemini reads images today. Say so plainly.
@@ -2063,7 +2120,7 @@ ${questions
 
 Return ONLY valid JSON matching this schema:
 {"given":"the paper","required":"the number of the correct option for each question","relevantFormula":"","stepByStep":["one line per question"],"finalAnswer":"1:<option number>,2:<option number>,3:<option number>,4:<option number>,5:<option number>","additionalExplanation":""}`;
-          const check = await runChain(checkPrompt, [], true, '', false);
+          const check = await runChain(checkPrompt, [{ text: checkPrompt }], true, '', false);
           const said = String(check?.parsed?.finalAnswer || '');
           const saidByNumber = new Map<number, number>();
           for (const m of said.matchAll(/(\d+)\s*[:.\-]\s*([1-4])/g)) saidByNumber.set(Number(m[1]), Number(m[2]));
@@ -2806,7 +2863,7 @@ ${body.question || ''}`;
       parsed = cached;
       lastRes = { spec: { id: 'cache', model: 'answer-cache', label: 'Answer cache' }, attempts: [], parsed: cached };
     } else {
-      lastRes = await runChain(questionText, parts, true, solveModel, imageOnly);
+      lastRes = await runChainTwice(questionText, parts, true, solveModel, imageOnly);
       parsed = lastRes.parsed || null;
     }
     if (!parsed) {
