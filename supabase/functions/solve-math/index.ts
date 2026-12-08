@@ -2324,7 +2324,11 @@ Return ONLY valid JSON:
     if (!gate.allowed) {
       return jsonResponse(
         {
-          error: `You have used your ${gate.limit} solves for today, resets at ${gate.resetsAt}.`,
+          // The allowance is a running balance, so there is no reset hour to print: saying "your 0
+          // solves, resets at ." told the student nothing. Name the daily amount they get instead.
+          error: `You have used all ${gate.daily ?? gate.limit} of your solves for today. ${
+            gate.daily ?? gate.limit
+          } more arrive tomorrow, and anything you do not use stays in your balance.`,
           code: 'limit_reached',
           tier: gate.tier,
           used: gate.used,
