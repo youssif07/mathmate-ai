@@ -2046,6 +2046,42 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
             502,
           );
         }
+        // One more call re-answers the paper from the questions alone, and any question where the
+        // model does not land on the option it marked is dropped rather than sold. One paper shipped a
+        // numeric question whose true answer was in none of the options. If this check fails for any
+        // reason the paper is served exactly as written: a broken check must never cost an exam.
+        let finalQuestions = questions;
+        try {
+          const checkPrompt = `You are checking a multiple-choice paper before a student sees it. Solve each question yourself, from the question text only, and ignore any answer marked elsewhere.
+
+${questions
+  .map(
+    (q: any, i: number) =>
+      `Question ${i + 1}: ${q.question}\n${q.options.map((o: string, k: number) => `${k + 1}) ${o}`).join('\n')}`,
+  )
+  .join('\n\n')}
+
+Return ONLY valid JSON matching this schema:
+{"given":"the paper","required":"the number of the correct option for each question","relevantFormula":"","stepByStep":["one line per question"],"finalAnswer":"1:<option number>,2:<option number>,3:<option number>,4:<option number>,5:<option number>","additionalExplanation":""}`;
+          const check = await runChain(checkPrompt, [], true, '', false);
+          const said = String(check?.parsed?.finalAnswer || '');
+          const saidByNumber = new Map<number, number>();
+          for (const m of said.matchAll(/(\d+)\s*[:.\-]\s*([1-4])/g)) saidByNumber.set(Number(m[1]), Number(m[2]));
+          if (saidByNumber.size >= 3) {
+            const kept = questions.filter((q: any, i: number) => {
+              const saidOption = saidByNumber.get(i + 1);
+              return saidOption === undefined || saidOption - 1 === q.correct;
+            });
+            if (kept.length >= 3) finalQuestions = kept.map((q: any, i: number) => ({ ...q, n: i + 1 }));
+          }
+        } catch (_e) {
+          // fail open: the paper is served as written
+        }
+
+        // The paper is charged for what it actually contains: if the check dropped a question, the
+        // student does not pay for it.
+        if (cost > 0) cost = Math.min(cost, finalQuestions.length);
+
         // The charge and the attempt row are one statement, so the balance can never be spent twice
         // and a paper is never handed out without the solves leaving the account.
         let created: any = null;
@@ -2053,7 +2089,7 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
           created = asArray(
             await rpcAs(
               'exam_create_charged',
-              { p_user: examUser.id, p_course: courseId, p_questions: questions, p_minutes: 30, p_cost: cost },
+              { p_user: examUser.id, p_course: courseId, p_questions: finalQuestions, p_minutes: 30, p_cost: cost },
               true,
             ),
           )[0];
@@ -2073,7 +2109,7 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
           expiresAt: created.expires_at,
           cost,
           balance: created.balance,
-          questions: questions.map((q: any) => ({ n: q.n, question: q.question, options: q.options })),
+          questions: finalQuestions.map((q: any) => ({ n: q.n, question: q.question, options: q.options })),
         });
       }
 
