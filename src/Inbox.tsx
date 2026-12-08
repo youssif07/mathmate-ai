@@ -287,7 +287,9 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
     await loadThreads();
   };
 
-  // Never print an address: a name, or the role, but not the email.
+  const mask = (mail?: string | null) =>
+    mail && mail.includes('@') ? `${mail[0].toLowerCase()}***@${mail.split('@')[1]}` : ar ? 'طالب' : 'Student';
+  // Never print an address: a name, a masked handle, or the role.
   const label = (t: Thread) =>
     t.other_name || (t.i_am_professor ? (ar ? 'طالب' : 'Student') : ar ? 'فريق MathMate' : 'MathMate Team');
   const roleTag = (r: string) =>
@@ -341,7 +343,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
             <option value="">{ar ? 'اختر الدكتور' : 'Choose a professor'}</option>
             {profs.map((p) => (
               <option key={p.user_id} value={p.user_id}>
-                {p.full_name || (ar ? 'دكتور' : 'Professor')}
+                {p.full_name || mask(p.email)}
               </option>
             ))}
           </select>
@@ -401,7 +403,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
               <option value="">{ar ? 'اختر المستلم' : 'Choose a recipient'}</option>
               {(audience === 'professor' ? professors : others).map((p) => (
                 <option key={p.user_id} value={p.user_id}>
-                  {p.full_name || (p.role === 'professor' ? (ar ? 'دكتور' : 'Professor') : ar ? 'طالب' : 'Student')}
+                  {p.full_name || mask(p.email)}
                 </option>
               ))}
             </select>
