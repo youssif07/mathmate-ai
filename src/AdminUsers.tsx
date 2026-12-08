@@ -872,7 +872,15 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                 {([
                   [t('Account type', 'نوع الحساب'), String(detail.profile?.role || 'student')],
                   [t('Tier', 'الفئة'), String(detail.profile?.tier || 'free')],
-                  [t('University', 'الجامعة'), detail.university ? (ar && detail.university.name_ar ? detail.university.name_ar : detail.university.name) : '—'],
+                  [t('University', 'الجامعة'),
+                    detail.university
+                      ? (ar && detail.university.name_ar ? detail.university.name_ar : detail.university.name) +
+                        (detail.profile?.sheets_access
+                          ? ''
+                          : (detail.access_requests || []).some((r: { status: string }) => r.status === 'rejected')
+                            ? t(' - from the email domain, access rejected', ' - من دومين الإيميل، الطلب مرفوض')
+                            : t(' - from the email domain, no access granted', ' - من دومين الإيميل، مفيش صلاحية'))
+                      : '—'],
                   [t('Email', 'الإيميل'), String(detail.email || '—')],
                   [t('Phone', 'الموبايل'), String(detail.phone || '—')],
                   [t('Sign-in method', 'طريقة الدخول'), String(detail.auth_provider || 'email')],
