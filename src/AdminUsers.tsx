@@ -101,6 +101,9 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   const [unis, setUnis] = useState<{ id: string; name: string; courses: number }[]>([]);
   const [grantUni, setGrantUni] = useState('');
   const [grantNote, setGrantNote] = useState('');
+  // The same two columns the ticket control writes: support_block_until and solve_block_until.
+  const [blocks, setBlocks] = useState<Record<string, { support: string | null; solve: string | null }>>({});
+  const [blockPick, setBlockPick] = useState<Record<string, 'support' | 'solve' | 'both'>>({});
 
   const load = useCallback(async () => {
     if (!supabase) {
@@ -120,6 +123,14 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     if (!ul.error) setUnis(((ul.data || []) as { id: string; name: string; courses: number }[]));
     const g = await supabase.rpc('owner_guest_sessions');
     if (!g.error) setGuests((g.data || []) as Guest[]);
+    const bl = await supabase.rpc('admin_block_states');
+    if (!bl.error) {
+      const map: Record<string, { support: string | null; solve: string | null }> = {};
+      ((bl.data || []) as { user_id: string; support_block_until: string | null; solve_block_until: string | null }[]).forEach((x) => {
+        map[x.user_id] = { support: x.support_block_until, solve: x.solve_block_until };
+      });
+      setBlocks(map);
+    }
   }, [isAdmin]);
 
   useEffect(() => {
@@ -245,15 +256,26 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     }
   };
 
-  const toggleBan = (r: Row) => {
-    const banning = !r.banned;
-    const why = banning ? window.prompt(`Ban ${r.email}? They stay on the site but every solve is refused.\nReason (shown to them and kept in the audit log):`, '') : null;
-    if (banning && why === null) return;
-    if (!banning && !window.confirm(`Lift the ban on ${r.email}? They can solve again right away.`)) return;
+  // One mechanism for a block, everywhere: the same two columns the ticket control writes, so there
+  // is no second switch that can be set while the other is read. Timed blocks live in the ticket,
+  // where the end time is previewed; this page applies the until-lifted case.
+  const blockForever = (r: Row) => {
+    const target = blockPick[r.user_id] || 'solve';
+    const what = target === 'both' ? 'solving and tickets' : target === 'support' ? 'tickets' : 'solving';
+    if (!window.confirm(`Block ${what} for ${r.email} until you lift it?`)) return;
     void run(
-      r.user_id + ':ban',
-      () => supabase!.rpc('staff_ban_account', { p_user: r.user_id, p_ban: banning, p_reason: banning ? why || null : null }),
-      banning ? `${r.email} is banned. Every solve is refused until you unban them.` : `${r.email} is unbanned.`
+      r.user_id + ':block',
+      () => supabase!.rpc('admin_set_block', { p_user: r.user_id, p_target: target, p_value: 0, p_unit: 'forever' }),
+      `${r.email}: blocked ${what} until you lift it.`
+    );
+  };
+
+  const liftBlocks = (r: Row) => {
+    if (!window.confirm(`Lift every block on ${r.email}?`)) return;
+    void run(
+      r.user_id + ':block',
+      () => supabase!.rpc('admin_set_block', { p_user: r.user_id, p_target: 'both', p_value: 0, p_unit: 'lift' }),
+      `${r.email}: blocks lifted.`
     );
   };
 
@@ -530,9 +552,19 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                         <div className="truncate max-w-[165px] text-[10px] font-normal text-slate-500">{r.email}</div>
                       )}
                       <div className="flex flex-wrap gap-1 mt-0.5">
-                      {r.banned && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
-                          {t('banned', 'محظور')}
+                      {(blocks[r.user_id]?.support || blocks[r.user_id]?.solve) && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase"
+                          title={[
+                            blocks[r.user_id]?.support ? `tickets blocked until ${blocks[r.user_id]?.support === 'infinity' ? 'you lift it' : new Date(String(blocks[r.user_id]?.support)).toLocaleString()}` : '',
+                            blocks[r.user_id]?.solve ? `solving blocked until ${blocks[r.user_id]?.solve === 'infinity' ? 'you lift it' : new Date(String(blocks[r.user_id]?.solve)).toLocaleString()}` : '',
+                          ].filter(Boolean).join(' · ')}
+                        >
+                          {blocks[r.user_id]?.support && blocks[r.user_id]?.solve
+                            ? t('blocked', 'محظور')
+                            : blocks[r.user_id]?.support
+                              ? t('tickets blocked', 'الدعم موقوف')
+                              : t('solving blocked', 'الحل موقوف')}
                         </span>
                       )}
                       {r.email_unverified && (
@@ -661,18 +693,35 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                         >
                           <Activity className="w-3 h-3" /> {openUser === r.user_id ? t('Hide', 'إخفاء') : t('Activity', 'النشاط')}
                         </button>
-                        <button
-                          onClick={() => toggleBan(r)}
-                          disabled={busy === r.user_id + ':ban' || r.role === 'owner'}
-                          title={r.role === 'owner' ? 'An owner account cannot be banned.' : 'Bans refuse every solve but keep the account.'}
-                          className={`flex items-center gap-1 px-2 py-1 rounded font-semibold disabled:opacity-40 ${
-                            r.banned
-                              ? 'bg-emerald-600 text-white'
-                              : 'border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                          }`}
+                        <select
+                          value={blockPick[r.user_id] || 'solve'}
+                          onChange={(e) =>
+                            setBlockPick((prev) => ({ ...prev, [r.user_id]: e.target.value as 'support' | 'solve' | 'both' }))
+                          }
+                          disabled={r.role === 'owner'}
+                          className="px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold"
                         >
-                          <Ban className="w-3 h-3" /> {r.banned ? t('Unban', 'رفع الحظر') : t('Ban', 'حظر')}
+                          <option value="solve">{t('Solving', 'الحل')}</option>
+                          <option value="support">{t('Tickets', 'الدعم')}</option>
+                          <option value="both">{t('Both', 'الاتنين')}</option>
+                        </select>
+                        <button
+                          onClick={() => blockForever(r)}
+                          disabled={busy === r.user_id + ':block' || r.role === 'owner'}
+                          title={r.role === 'owner' ? 'An owner account cannot be blocked.' : 'Blocks until you lift it. For a timed block use the control inside their ticket.'}
+                          className="flex items-center gap-1 px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-semibold disabled:opacity-40"
+                        >
+                          <Ban className="w-3 h-3" /> {t('Block', 'حظر')}
                         </button>
+                        {(blocks[r.user_id]?.support || blocks[r.user_id]?.solve) && (
+                          <button
+                            onClick={() => liftBlocks(r)}
+                            disabled={busy === r.user_id + ':block'}
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white font-semibold disabled:opacity-40"
+                          >
+                            {t('Lift', 'رفع')}
+                          </button>
+                        )}
                         <select
                           value={r.role === 'owner' ? 'owner' : r.role === 'admin' ? 'admin' : r.role === 'professor' ? 'professor' : r.tier === 'university' ? 'university' : 'student'}
                           onChange={(e) => setTier(r, e.target.value)}
