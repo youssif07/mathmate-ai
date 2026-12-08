@@ -210,9 +210,14 @@ const MIN_ATTEMPT_MS = 6000;
 // The app gives up on a solve at 100s. A second pass over the chain has to fit inside what is left of
 // that, so it gets a short budget of its own and is skipped outright when the first pass used it all.
 const SOLVE_DEADLINE_MS = 95000;
-// Four passes fit inside the deadline with a growing gap between them: 4s, 8s, 12s.
-const MAX_CHAIN_PASSES = 4;
-const PASS_BACKOFF_MS = 4000;
+// The deadline governs, not a pass count: a slow success beats a fast failure. The pass count is
+// only a safety net against a loop that somehow never sleeps, and the gap between passes is what
+// the provider itself asks for.
+const MAX_CHAIN_PASSES = 40;
+const PASS_BACKOFF_MS = 2000;
+// Providers say how long to wait in their own words ("Please try again in 12.5s"). Sleeping exactly
+// that long is the difference between a student served at 40s and an error at 24s.
+const RETRY_HINT_RE = /(?:try again|retry) in ([0-9]+(?:\.[0-9]+)?)\s*(ms|milliseconds?|s|secs?|seconds?)/i;
 // The Horde is the overflow path and is slow by nature; it always gets at least this long.
 const LAST_PROVIDER_MIN_MS = 30000;
 
@@ -1586,6 +1591,28 @@ Deno.serve(async (req) => {
     const TRANSIENT_FAILURE =
       /429|rate limit|timed out|took too long|wrong answer shape|empty answer|high demand|\b50[234]\b|abort|fetch failed|network|socket|ECONN|connection refused|error sending request|error trying to connect|no worker|internal/i;
     const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // How long to wait before another pass over the chain. The provider's own retry hint wins when
+    // it gives one; a per-minute cap with no hint waits for the minute to turn over; a plain
+    // transient failure falls back to a short fixed gap. Never sleeps past the deadline.
+    const chainRetryDelay = (attempts: { error: string }[], room: number) => {
+      let wait = 0;
+      for (const a of attempts) {
+        const err = String(a?.error || '');
+        if (/^skipped:/.test(err)) continue;
+        const m = RETRY_HINT_RE.exec(err);
+        if (m) {
+          const n = parseFloat(m[1]) * (/^m/i.test(m[2]) ? 0.001 : 1);
+          if (n > wait) wait = n;
+          continue;
+        }
+        if (/per minute|calls \/ minute|rate limit|429/i.test(err)) {
+          const toNextMinute = (60000 - (Date.now() % 60000)) / 1000;
+          if (toNextMinute > wait) wait = toNextMinute;
+        }
+      }
+      const wanted = wait > 0 ? wait * 1000 + 500 : PASS_BACKOFF_MS;
+      return Math.max(1000, Math.min(wanted, Math.max(1000, room - 6000)));
+    };
     // A busy chain is usually a busy minute, not a dead site: thirty students arriving at once run the
     // free lanes into their per-minute ceilings, and those ceilings clear in seconds. So the request
     // keeps trying inside its own deadline instead of failing fast - a student who waits and gets an
@@ -1606,13 +1633,12 @@ Deno.serve(async (req) => {
       for (let pass = 1; pass <= MAX_CHAIN_PASSES; pass++) {
         const room = SOLVE_DEADLINE_MS - (Date.now() - startedAt);
         if (pass > 1) {
-          // A failure that will fail the same way next time (a dead model, a rejected key) ends it.
+          // Stop only when every lane this pass touched was parked: a cooldown is not something a
+          // retry can outlast inside one request. A rate limit or a timeout is, so keep going.
           const realFails = last.attempts.filter((a: any) => !/^skipped:/.test(a.error));
-          const worthAnotherPass =
-            realFails.length === 0 || realFails.every((a: any) => TRANSIENT_FAILURE.test(a.error));
-          if (!worthAnotherPass) break;
-          if (room < 8000) break;
-          await sleepMs(Math.min(PASS_BACKOFF_MS * pass, Math.max(0, room - 8000)));
+          if (realFails.length === 0) break;
+          if (room < 6000) break;
+          await sleepMs(chainRetryDelay(last.attempts, room));
         }
         const passBudget = Math.max(8000, Math.min(CHAIN_BUDGET_MS, SOLVE_DEADLINE_MS - (Date.now() - startedAt)));
         last = await runChain(prompt, parts, jsonMode, preferredModelId, imageOnly, {
