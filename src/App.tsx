@@ -31,10 +31,13 @@ import {
   Menu,
   X,
   Inbox as InboxIcon,
+  History as HistoryIcon,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { CREDIT } from './credit';
 import { splitProblems } from './lib/splitProblems';
+import { MathText, parseResetTime } from './lib/mathText';
+import { SolutionBody, ShareBox, HistoryList } from './History';
 import AdminUsers from './AdminUsers';
 import AdminAdmins from './AdminAdmins';
 import PromoCodes from './PromoCodes';
@@ -202,158 +205,11 @@ const INITIAL_DOCS: ProfessorDoc[] = [
   },
 ];
 
-// Models are inconsistent about delimiters: some send $...$, some \(...\), some bare LaTeX with
-// doubled backslashes. Normalize first so a final answer never prints \cos as text.
-const normalizeMath = (input: string): string => {
-  let t = input;
-  t = t.replace(/\\\\/g, '\\');
-  // The model sometimes returns a literal "\n" (backslash + n) inside a step instead of a line
-  // break. Left alone it shows up as text and lands in the middle of a formula, which KaTeX then
-  // paints red. A real newline is what was meant, unless it opens a command like \nu or \neq.
-  t = t.replace(/\\n(?=\s|$|[A-Z0-9(])/g, '\n');
-  t = t.replace(/\\\[([\s\S]+?)\\\]/g, (_m, g: string) => `$$${g}$$`);
-  t = t.replace(/\\\(([\s\S]+?)\\\)/g, (_m, g: string) => `$${g}$`);
-  return t;
-};
-
-// The server states the reset as "HH:MM UTC". Show it in the reader's own timezone.
-const parseResetTime = (value?: string): Date | null => {
-  if (!value) return null;
-  const direct = Date.parse(value);
-  if (!Number.isNaN(direct)) return new Date(direct);
-  const m = /^(\d{1,2}):(\d{2})\s*UTC$/i.exec(value.trim());
-  if (!m) return null;
-  const now = new Date();
-  const at = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), Number(m[1]), Number(m[2])),
-  );
-  if (at.getTime() <= Date.now()) at.setUTCDate(at.getUTCDate() + 1);
-  return at;
-};
-
-const looksLikeMath = (s: string): boolean => /\\[a-zA-Z]{2,}|\^|_\{|\\frac|\\sqrt|\\int|\\sum/.test(s);
-
-// A token inside a bare-LaTeX line is math only if it actually looks like math. Sending the
-// whole line through KaTeX loses every space between words, which is how step cards came out
-// reading "Identifythetwofactors".
-const isMathToken = (tok: string): boolean =>
-  /[\\^_=]/.test(tok) ||
-  /^[A-Za-z][\w']*\([^)]*\)[.,;:]?$/.test(tok) ||
-  /^[-+]?\d+(\.\d+)?\/\d+$/.test(tok);
-
-// A bare-LaTeX run often spans several space-separated tokens, as in
-// "x^3\left(\frac{1}{2}\ln x - \frac{3}{4}\right)". Rendering each token on its own hands KaTeX
-// an unbalanced \left( and it paints the source in red, so tokens are grouped until the TeX
-// balances again.
-const texUnbalanced = (tex: string): boolean => {
-  const count = (re: RegExp) => (tex.match(re) || []).length;
-  return count(/\\left/g) !== count(/\\right/g) || count(/\{/g) !== count(/\}/g);
-};
-
-// The model also emits markdown bold (**Match coefficients**), which used to print its asterisks.
-const renderBoldText = (text: string, keyBase: string) =>
-  text
-    .split(/(\*\*[^*]+\*\*)/g)
-    .filter((seg) => seg !== '')
-    .map((seg, i) =>
-      seg.startsWith('**') && seg.endsWith('**') && seg.length > 4 ? (
-        <strong key={`${keyBase}b${i}`}>{seg.slice(2, -2)}</strong>
-      ) : (
-        <span key={`${keyBase}t${i}`}>{seg}</span>
-      ),
-    );
-
-const renderBareMathLine = (line: string) => {
-  // Bold markers span several whitespace tokens, so split them out before tokenising.
-  const boldParts = line.split(/(\*\*[^*]+\*\*)/g);
-  if (boldParts.length > 1) {
-    return boldParts.map((seg, k) =>
-      seg.startsWith('**') && seg.endsWith('**') && seg.length > 4 ? (
-        <strong key={`b${k}`}>{renderBareMathLine(seg.slice(2, -2))}</strong>
-      ) : (
-        <span key={`p${k}`}>{renderBareMathLine(seg)}</span>
-      ),
-    );
-  }
-  const tokens = line.split(/(\s+)/);
-  const nodes: any[] = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const tok = tokens[i];
-    if (!tok.trim() || !isMathToken(tok)) {
-      nodes.push(<span key={i}>{tok}</span>);
-      continue;
-    }
-    let tex = tok;
-    let j = i;
-    while (j + 1 < tokens.length && texUnbalanced(tex)) {
-      j += 1;
-      tex += tokens[j];
-    }
-    nodes.push(<span key={i}>{renderTex(tex.trim(), false)}</span>);
-    i = j;
-  }
-  return nodes;
-};
-
-const renderTex = (tex: string, displayMode: boolean) => {
-  try {
-    const html = katex.renderToString(tex, { displayMode, throwOnError: false });
-    return <span dangerouslySetInnerHTML={{ __html: html }} />;
-  } catch {
-    return <code>{tex}</code>;
-  }
-};
-
-function MathText({ text }: { text: string }) {
-  if (!text) return null;
-  // Split on $$...$$ or $...$ and render via KaTeX
-  const parts = normalizeMath(text).split(/(\$\$[\s\S]+?\$\$|\$[^$]+?\$)/g);
-  return (
-    <span>
-      {parts.map((part, idx) => {
-        if (part.startsWith('$$') && part.endsWith('$$')) {
-          const tex = part.slice(2, -2);
-          try {
-            const html = katex.renderToString(tex, { displayMode: true, throwOnError: false });
-            return <span key={idx} dangerouslySetInnerHTML={{ __html: html }} />;
-          } catch {
-            return <code key={idx}>{tex}</code>;
-          }
-        }
-        if (part.startsWith('$') && part.endsWith('$')) {
-          const tex = part.slice(1, -1);
-          try {
-            const html = katex.renderToString(tex, { displayMode: false, throwOnError: false });
-            return <span key={idx} dangerouslySetInnerHTML={{ __html: html }} />;
-          } catch {
-            return <code key={idx}>{tex}</code>;
-          }
-        }
-        // A segment carrying LaTeX commands but no delimiters: render its math tokens as math
-        // and leave the prose between them as text, so the words keep their spaces.
-        if (looksLikeMath(part)) {
-          const lines = part.split('\n');
-          return (
-            <span key={idx}>
-              {lines.map((line, i) => (
-                <span key={i}>
-                  {renderBareMathLine(line)}
-                  {i < lines.length - 1 ? '\n' : ''}
-                </span>
-              ))}
-            </span>
-          );
-        }
-        return <span key={idx}>{renderBoldText(part, `x${idx}`)}</span>;
-      })}
-    </span>
-  );
-}
 
 // The current page lives in the URL (#/users, #/models...), so a refresh, a bookmark and the
 // browser's back button all land on the same page instead of resetting to the solver.
-type Tab = 'dashboard' | 'solver' | 'courses' | 'inbox' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
-const TABS: Tab[] = ['dashboard', 'solver', 'courses', 'inbox', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
+type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'inbox' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
+const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'inbox', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
@@ -596,6 +452,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   });
 
   const [history, setHistory] = useState<SolvedHistoryItem[]>([]);
+  // Which saved row the Share button points at. Set when a solve is saved and when an old one is opened.
+  const [shareTargetId, setShareTargetId] = useState<string>('');
+  const wantLatestShare = useRef<boolean>(false);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(OPEN_MATH_ID);
   const [questionInput, setQuestionInput] = useState<string>('');
@@ -832,6 +691,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
         setAnsweredBy((data as any)?.meta?.answeredBy || '');
         if (isGuest && (data as any)?.guest) setGuestLeft(Number((data as any).guest.remaining) || 0);
         setCurrentSolution(data.solution);
+        // The row is written by the server, so the share button picks it up from the next history read.
+        wantLatestShare.current = true;
         setHistory((prev) => [
           {
             id: crypto.randomUUID(),
@@ -925,15 +786,18 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       .limit(50)
       .then(({ data }) => {
         if (!Array.isArray(data)) return;
-        setHistory(
-          data.map((row: any) => ({
-            id: String(row.id),
-            courseId: row.course_id || OPEN_MATH_ID,
-            question: String(row.question || ''),
-            solution: row.solution as SolutionResult,
-            timestamp: new Date(row.created_at).toLocaleString(),
-          })),
-        );
+        const rows = data.map((row: any) => ({
+          id: String(row.id),
+          courseId: row.course_id || OPEN_MATH_ID,
+          question: String(row.question || ''),
+          solution: row.solution as SolutionResult,
+          timestamp: new Date(row.created_at).toLocaleString(),
+        }));
+        setHistory(rows);
+        if (wantLatestShare.current && rows[0]) {
+          setShareTargetId(rows[0].id);
+          wantLatestShare.current = false;
+        }
       });
   }, [isGuest]);
 
@@ -1282,6 +1146,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
             {[
               { id: 'dashboard', icon: LayoutDashboard, labelEn: 'Home Dashboard', labelAr: 'لوحة التحكم' },
               { id: 'solver', icon: Calculator, labelEn: 'AI Math Solver', labelAr: 'حلّال المسائل الذكي' },
+              { id: 'history', icon: HistoryIcon, labelEn: 'Solution History', labelAr: 'سجل الحلول' },
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
               { id: 'inbox', icon: InboxIcon, labelEn: 'Inbox', labelAr: 'الرسائل' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
@@ -1537,6 +1402,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       onClick={() => {
                         setCurrentSolution(item.solution);
                         setSelectedCourseId(item.courseId);
+                        setShareTargetId(item.id);
                         setActiveTab('solver');
                       }}
                       className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-indigo-400 cursor-pointer transition flex items-center justify-between"
@@ -1958,6 +1824,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copied ? (lang === 'ar' ? 'تم النسخ' : 'Copied') : (lang === 'ar' ? 'نسخ الحل' : 'Copy Solution')}</span>
                     </button>
+                    {shareTargetId && <ShareBox solutionId={shareTargetId} question={questionInput || currentSolution.given} lang={lang as 'en' | 'ar'} />}
                     <button
                       onClick={() => window.print()}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -2251,6 +2118,32 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {activeTab === 'courses' && (
           <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
             <AskProfessor role={role} lang={lang} />
+          </div>
+        )}
+
+        {activeTab === 'history' && (
+          <div className="space-y-4">
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <h2 className="text-lg font-bold">{lang === 'ar' ? 'سجل الحلول' : 'Solution History'}</h2>
+              <p className="text-sm text-slate-500 mt-1">
+                {lang === 'ar'
+                  ? 'كل مسألة اتحلت على حسابك محفوظة هنا. ارجع لها قبل الامتحان، أو شيرها لصاحبك.'
+                  : 'Every problem solved on your account is saved here. Come back to it before the exam, or share it with a friend.'}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <HistoryList
+                items={history}
+                lang={lang as 'en' | 'ar'}
+                courseLabel={(id) => courses.find((c) => c.id === id)?.code || (id === OPEN_MATH_ID ? 'Open Math' : '')}
+                onOpen={(item) => {
+                  setCurrentSolution(item.solution as SolutionResult);
+                  setSelectedCourseId(item.courseId);
+                  setShareTargetId(item.id);
+                  setActiveTab('solver');
+                }}
+              />
+            </div>
           </div>
         )}
 
