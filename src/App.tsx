@@ -1632,7 +1632,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
             </span>
           </div>
 
-          {(installPrompt || installSpent) && (
+          {((installPrompt || installSpent) && !canInstall) && (
             <div className="mb-2">
               <button
                 onClick={() => void installApp()}

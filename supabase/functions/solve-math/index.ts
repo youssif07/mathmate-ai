@@ -576,6 +576,12 @@ const ensureProfile = async (user: { id: string; email: string }) => {
   return { tier: 'free', role: 'student', override: null, bonus: 0, balance: null, balanceDate: null, referralCode: '' };
 };
 
+// Owner, admin and professor are not rationed: no daily cap, no balance, no charge. This is the one
+// list every gate reads (solving, exams, tickets), so no screen can cover two of the three roles and
+// forget the third. A per-user daily_limit_override still wins over it.
+const UNRATIONED_ROLES = ['owner', 'admin', 'professor'];
+const isUnrationed = (role?: string | null) => UNRATIONED_ROLES.indexOf(String(role || '')) !== -1;
+
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // The 24 hour window is a date comparison on the stored window_start, not a scheduled job.
@@ -584,7 +590,7 @@ const checkUsage = async (user: { id: string; email: string }) => {
   const tier = profile.tier;
   const override = profile.override ?? null;
   // A professor or the owner is not rationed like a student, unless an admin set a limit on them.
-  if (override === null && (profile.role === 'professor' || profile.role === 'admin')) {
+  if (override === null && isUnrationed(profile.role)) {
     return { allowed: true, tier, limit: -1, used: 0, resetsAt: '', role: profile.role, referralCode: profile.referralCode };
   }
   let limit = 5;
@@ -658,7 +664,7 @@ const saveBalance = async (userId: string, balance: number, date: string, clearB
   }
 };
 
-const recordSolve = async (user: { id: string }, used: number) => {
+const recordSolve = async (user: { id: string }, used: number, free = false) => {
   try {
     await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/usage_windows?on_conflict=user_id', {
       method: 'POST',
@@ -669,15 +675,18 @@ const recordSolve = async (user: { id: string }, used: number) => {
     // counting is best effort; the next request re-reads the stored number
   }
   // Spend one from the running balance. Done in the database so two tabs cannot both spend the
-  // same last solve from a stale copy held in the function.
-  try {
-    await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/decrement_solve_balance', {
-      method: 'POST',
-      headers: serverHeaders(),
-      body: JSON.stringify({ p_user_id: user.id }),
-    }, 5000);
-  } catch (_e) {
-    // the solve is already answered; a missed decrement is corrected on the next rollover read
+  // same last solve from a stale copy held in the function. An unrationed account is never debited,
+  // so its stored balance cannot drift below zero behind its back.
+  if (!free) {
+    try {
+      await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/decrement_solve_balance', {
+        method: 'POST',
+        headers: serverHeaders(),
+        body: JSON.stringify({ p_user_id: user.id }),
+      }, 5000);
+    } catch (_e) {
+      // the solve is already answered; a missed decrement is corrected on the next rollover read
+    }
   }
   // Daily streak: one solve on a UTC day keeps it alive, a skipped day starts it again at 1.
   // The arithmetic lives in the database so two tabs cannot both extend the same day.
@@ -1877,7 +1886,7 @@ Return ONLY valid JSON:
         let cost = EXAM_COST;
         try {
           const who = await checkUsage(examUser);
-          if (who?.role === 'professor' || who?.role === 'admin') cost = 0;
+          if (isUnrationed(who?.role)) cost = 0;
           else if (typeof who?.balance === 'number' && who.balance < EXAM_COST) return insufficient(who.balance);
         } catch (_e) {
           // a failed balance read is not a refusal: the atomic charge below is the real gate
@@ -2718,7 +2727,7 @@ ${body.question || ''}`;
       return chainError(lastRes.attempts, lastRes.configured);
     }
     if (user) {
-      await recordSolve(user, gate.used);
+      await recordSolve(user, gate.used, isUnrationed(gate.role));
     } else {
       // A guest's solve is counted against the trial, not against an account.
       try {
