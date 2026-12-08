@@ -210,8 +210,9 @@ const MIN_ATTEMPT_MS = 6000;
 // The app gives up on a solve at 100s. A second pass over the chain has to fit inside what is left of
 // that, so it gets a short budget of its own and is skipped outright when the first pass used it all.
 const SOLVE_DEADLINE_MS = 95000;
-const SECOND_PASS_DELAY_MS = 2000;
-const SECOND_PASS_MAX_MS = 20000;
+// Four passes fit inside the deadline with a growing gap between them: 4s, 8s, 12s.
+const MAX_CHAIN_PASSES = 4;
+const PASS_BACKOFF_MS = 4000;
 // The Horde is the overflow path and is slow by nature; it always gets at least this long.
 const LAST_PROVIDER_MIN_MS = 30000;
 
@@ -1585,7 +1586,13 @@ Deno.serve(async (req) => {
     const TRANSIENT_FAILURE =
       /429|rate limit|timed out|took too long|wrong answer shape|empty answer|high demand|\b50[234]\b|abort|fetch failed|network|socket|ECONN|connection refused|error sending request|error trying to connect|no worker|internal/i;
     const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    const runChainTwice = async (
+    // A busy chain is usually a busy minute, not a dead site: thirty students arriving at once run the
+    // free lanes into their per-minute ceilings, and those ceilings clear in seconds. So the request
+    // keeps trying inside its own deadline instead of failing fast - a student who waits and gets an
+    // answer is a success, a student who gets "busy" after three seconds is the failure. Lanes that
+    // were tried in an earlier pass are retried even if a park was written for them moments ago,
+    // because that park is what is about to expire.
+    const runChainUntilDeadline = async (
       prompt: string,
       parts: any[],
       jsonMode: boolean,
@@ -1593,27 +1600,30 @@ Deno.serve(async (req) => {
       imageOnly: boolean,
     ) => {
       const startedAt = Date.now();
-      const first = await runChain(prompt, parts, jsonMode, preferredModelId, imageOnly);
-      if (first.parsed) return first;
-      // Lanes that were already parked before this request started are not the ones to retry, and a
-      // failure that is not transient (a dead model, a bad key) will fail the same way twice.
-      const realFails = first.attempts.filter((a) => !/^skipped:/.test(a.error));
-      if (!realFails.length || !realFails.every((a) => TRANSIENT_FAILURE.test(a.error))) return first;
-      const room = SOLVE_DEADLINE_MS - (Date.now() - startedAt);
-      if (room < 8000) return first;
-      await sleepMs(SECOND_PASS_DELAY_MS);
-      const second = await runChain(prompt, parts, jsonMode, preferredModelId, imageOnly, {
-        budgetMs: Math.min(SECOND_PASS_MAX_MS, room),
-        retryIds: new Set(first.tried),
-      });
-      return {
-        ...second,
-        attempts: [
-          ...first.attempts,
-          { provider: 'second pass', error: 'every lane failed on a reason that can clear, so the chain was run again' },
-          ...second.attempts,
-        ],
-      };
+      const allAttempts: { provider: string; error: string }[] = [];
+      const retryIds = new Set<string>();
+      let last: any = null;
+      for (let pass = 1; pass <= MAX_CHAIN_PASSES; pass++) {
+        const room = SOLVE_DEADLINE_MS - (Date.now() - startedAt);
+        if (pass > 1) {
+          // A failure that will fail the same way next time (a dead model, a rejected key) ends it.
+          const realFails = last.attempts.filter((a: any) => !/^skipped:/.test(a.error));
+          const worthAnotherPass =
+            realFails.length === 0 || realFails.every((a: any) => TRANSIENT_FAILURE.test(a.error));
+          if (!worthAnotherPass) break;
+          if (room < 8000) break;
+          await sleepMs(Math.min(PASS_BACKOFF_MS * pass, Math.max(0, room - 8000)));
+        }
+        const passBudget = Math.max(8000, Math.min(CHAIN_BUDGET_MS, SOLVE_DEADLINE_MS - (Date.now() - startedAt)));
+        last = await runChain(prompt, parts, jsonMode, preferredModelId, imageOnly, {
+          budgetMs: passBudget,
+          retryIds: new Set(retryIds),
+        });
+        for (const id of last.tried || []) retryIds.add(id);
+        allAttempts.push(...last.attempts);
+        if (last.parsed) return { ...last, attempts: allAttempts };
+      }
+      return { ...last, attempts: allAttempts };
     };
 
     // Image questions need a vision model, and only Gemini reads images today. Say so plainly.
@@ -2910,7 +2920,7 @@ ${body.question || ''}`;
       parsed = cached;
       lastRes = { spec: { id: 'cache', model: 'answer-cache', label: 'Answer cache' }, attempts: [], parsed: cached };
     } else {
-      lastRes = await runChainTwice(questionText, parts, true, solveModel, imageOnly);
+      lastRes = await runChainUntilDeadline(questionText, parts, true, solveModel, imageOnly);
       parsed = lastRes.parsed || null;
     }
     if (!parsed) {
