@@ -203,7 +203,6 @@ export default function AuthGate({ children }: AuthGateProps) {
                   maxLength={80}
                   autoComplete="name"
                   value={fullName}
-                  required
                   onChange={(e) => setFullName(e.target.value)}
                   className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
                   placeholder="Youssif Salama"
