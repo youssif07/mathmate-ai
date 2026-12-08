@@ -364,6 +364,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [askUnread, setAskUnread] = useState(0);
   // Unread Inbox threads, for the same reason: the badge should show before the page is opened.
   const [inboxUnread, setInboxUnread] = useState(0);
+  // A message that arrives while he is on another page: a banner from the top with a 10s bar.
+  const [toast, setToast] = useState<{ id: number; title: string; body: string } | null>(null);
+  const toastTimer = useRef<number | null>(null);
   // The name the person signed up with, shown as a greeting. Existing accounts have none yet.
   // Which university this person belongs to, resolved from their email domain on the server.
   const [myUni, setMyUni] = useState<{ id: string; name: string; name_ar: string | null } | null>(null);
@@ -449,8 +452,28 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     void tick();
     const id = window.setInterval(() => void tick(), 120000);
     // A new inbox message updates the badge straight away instead of waiting for the interval.
+    const announce = async () => {
+      // Whoever wrote it, the reader sees who it is from and the first line of the message.
+      const t = await supabase!.rpc('inbox_threads');
+      if (!alive || t.error) return;
+      const rows = ((t.data || []) as { other_name: string | null; other_email: string | null; last_body: string | null; unread: boolean; updated_at: string }[])
+        .filter((r) => r.unread)
+        .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+      const top = rows[0];
+      if (!top) return;
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+      setToast({
+        id: Date.now(),
+        title: `New message from ${top.other_name || top.other_email || 'MathMate'}`,
+        body: top.last_body || 'Open the Inbox to read it.',
+      });
+      toastTimer.current = window.setTimeout(() => setToast(null), 10000);
+    };
     const badgeChannel = supabase!.channel('inbox-badge')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'professor_messages' }, () => void tick())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'professor_messages' }, () => {
+        void tick();
+        void announce();
+      })
       .subscribe();
     return () => {
       alive = false;
@@ -1136,6 +1159,41 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <style>{`@keyframes mmToastBar { from { width: 100%; } to { width: 0%; } }`}</style>
+      {toast && (
+        <div className="fixed top-3 inset-x-0 z-[60] flex justify-center px-4 no-print">
+          <div className="w-full max-w-sm rounded-2xl border border-indigo-500/40 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+            <div className="px-4 py-3">
+              <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+                <InboxIcon className="w-3.5 h-3.5" />
+                <span className="truncate">{toast.title}</span>
+              </div>
+              <p className="mt-1 text-sm text-slate-700 dark:text-slate-200 line-clamp-2">{toast.body}</p>
+              <div className="mt-2 flex items-center gap-3">
+                <button
+                  onClick={() => {
+                    setActiveTab('inbox');
+                    setToast(null);
+                  }}
+                  className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400"
+                >
+                  {lang === 'ar' ? 'افتح الرسائل' : 'Open Inbox'}
+                </button>
+                <button onClick={() => setToast(null)} className="text-[11px] text-slate-400">
+                  {lang === 'ar' ? 'إغلاق' : 'Dismiss'}
+                </button>
+              </div>
+            </div>
+            <div className="h-1 bg-indigo-100 dark:bg-slate-800">
+              <div
+                key={toast.id}
+                className="h-full bg-indigo-600 dark:bg-indigo-500"
+                style={{ animation: 'mmToastBar 10s linear forwards' }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
       {/* Mobile top bar: phones get the full width for the page, and the nav opens over it. */}
       <div className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 no-print">
         <button
@@ -1215,8 +1273,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   <Icon className="w-4 h-4" />
                   <span className="whitespace-nowrap">{lang === 'ar' ? item.labelAr : item.labelEn}</span>
                   {item.id === 'inbox' && inboxUnread > 0 && (
-                    <span className="ml-auto min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
-                      {inboxUnread > 9 ? '9+' : inboxUnread}
+                    <span className="ml-auto flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_0_3px_rgba(244,63,94,0.18)]" />
+                      <span className="sr-only">{lang === 'ar' ? 'رسائل غير مقروءة' : 'unread messages'}</span>
                     </span>
                   )}
                   {item.id === 'courses' && askUnread > 0 && (
