@@ -205,6 +205,10 @@ const INITIAL_DOCS: ProfessorDoc[] = [
 const normalizeMath = (input: string): string => {
   let t = input;
   t = t.replace(/\\\\/g, '\\');
+  // The model sometimes returns a literal "\n" (backslash + n) inside a step instead of a line
+  // break. Left alone it shows up as text and lands in the middle of a formula, which KaTeX then
+  // paints red. A real newline is what was meant, unless it opens a command like \nu or \neq.
+  t = t.replace(/\\n(?=\s|$|[A-Z0-9(])/g, '\n');
   t = t.replace(/\\\[([\s\S]+?)\\\]/g, (_m, g: string) => `$$${g}$$`);
   t = t.replace(/\\\(([\s\S]+?)\\\)/g, (_m, g: string) => `$${g}$`);
   return t;
