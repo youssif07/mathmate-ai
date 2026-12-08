@@ -48,6 +48,7 @@ const CourseFiles = lazy(() => import('./CourseFiles'));
 const AskProfessor = lazy(() => import('./AskProfessor'));
 const Inbox = lazy(() => import('./Inbox'));
 const Support = lazy(() => import('./Support'));
+const WeakTopics = lazy(() => import('./WeakTopics'));
 const Universities = lazy(() => import('./Universities'));
 const ModelStatus = lazy(() => import('./ModelStatus'));
 
@@ -1693,6 +1694,20 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 </p>
               </div>
             </div>
+
+            <Suspense fallback={null}>
+            <WeakTopics
+              lang={lang}
+              onPractice={(topic) => {
+                setQuestionInput(
+                  lang === 'ar'
+                    ? `اعملي مسألة تدريب على ${topic} وحلها خطوة بخطوة`
+                    : `Give me a practice problem on ${topic}, solved step by step`,
+                );
+                setActiveTab('solver');
+              }}
+            />
+            </Suspense>
 
             <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
               <div className="flex items-start justify-between gap-3">

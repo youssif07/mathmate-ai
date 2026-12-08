@@ -1536,6 +1536,78 @@ Every formula goes in its own "math" field, never inside "text". One formula per
       });
     }
 
+    // 2a-t. Topic labels for the weak-topics report. Runs in the background, never charges a
+    // solve, never writes history, and a failure just leaves the report with what it already has.
+    if (body.mode === 'topic_labels') {
+      const items: { id: string; question: string }[] = Array.isArray(body.items)
+        ? body.items
+            .slice(0, 25)
+            .map((it: any) => ({ id: String(it?.id || ''), question: String(it?.question || '').slice(0, 600) }))
+        : [];
+      const prior: { id: string; question: string; topic: string }[] = Array.isArray(body.prior)
+        ? body.prior
+            .slice(0, 25)
+            .map((it: any) => ({
+              id: String(it?.id || ''),
+              question: String(it?.question || '').slice(0, 300),
+              topic: String(it?.topic || '').slice(0, 60),
+            }))
+        : [];
+      if (!items.length) return jsonResponse({ labels: [] });
+      const priorList = prior.map((p, i) => `${i + 1}. [${p.topic}] ${p.question}`).join('\n') || '(none)';
+      const newList = items.map((it, i) => `${i + 1}. ${it.question}`).join('\n');
+      const prompt = `You label university mathematics questions with a short topic name, so a student can see which topics they struggle with.
+
+Earlier questions this student already asked, with the topic given to them:
+${priorList}
+
+New questions to label:
+${newList}
+
+Rules:
+- A topic is 1 to 4 words, in English, in the vocabulary of the subject: "Integration by parts", "Linear systems", "Limits and continuity", "Partial derivatives".
+- Reuse an earlier topic's exact wording when the question belongs to it. Invent a new topic only when none of the earlier ones fit.
+- If a new question is essentially the same problem the student asked before (the same exercise, the same numbers, or the same question restated), set "repeat_of" to that earlier question's number. Otherwise null.
+
+Return ONLY valid JSON:
+{"labels":[{"i":1,"topic":"Linear systems","repeat_of":null}]}`;
+
+      const lanes = await buildProviderChain('auto', '', false);
+      // Cheapest first: the open lane costs nothing and does not use up a keyed quota.
+      const free =
+        lanes.find((l) => l.id === 'ovh') ||
+        [...lanes].reverse().find((l) => l.kind === 'openai' && l.id !== 'aihorde') ||
+        lanes[lanes.length - 1];
+      if (!free) return jsonResponse({ labels: [] });
+      try {
+        const text = await callOpenAiChat({
+          baseUrl: free.baseUrl,
+          apiKey: free.apiKey,
+          model: free.model,
+          prompt,
+          maxTokens: 900,
+          timeoutMs: 20000,
+        });
+        const parsed = parseJsonBlock(text);
+        const labels = (Array.isArray(parsed?.labels) ? parsed.labels : [])
+          .map((l: any) => {
+            const idx = Number(l?.i);
+            const it = items[idx - 1];
+            if (!it) return null;
+            const rep = Number(l?.repeat_of);
+            return {
+              id: it.id,
+              topic: String(l?.topic || '').slice(0, 60),
+              same_as: Number.isFinite(rep) && rep >= 1 && prior[rep - 1] ? prior[rep - 1].id : null,
+            };
+          })
+          .filter(Boolean);
+        return jsonResponse({ labels, meta: { provider: free.id, model: free.model } });
+      } catch (e) {
+        return jsonResponse({ labels: [], error: String((e as Error)?.message || e) });
+      }
+    }
+
     // 2a. The app asks for the current allowance before starting a multi-problem document.
     if (body.mode === 'usage') {
       const usageBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
