@@ -27,6 +27,16 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const [grade, setGrade] = useState<Grade | null>(null);
   const [phase, setPhase] = useState<'pick' | 'writing' | 'taking' | 'grading' | 'done'>('pick');
   const [error, setError] = useState('');
+  // The server answers in English. These are the sentences a student can actually hit, said in Arabic.
+  const arError = (message: string) => {
+    if (/already had an exam/i.test(message)) return 'خدت امتحان في الكورس ده النهاردة. تقدر تعيد بكرة.';
+    if (/no indexed sheets/i.test(message)) return 'الكورس ده لسه مفيش شيتات مفهرسة له، فمش ممكن نعمل منه امتحان.';
+    if (/could not be written/i.test(message)) return 'مقدرناش نجهّز الأسئلة دلوقتي. جرّب تاني بعد شوية.';
+    if (/session expired|sign in/i.test(message)) return 'انتهت جلستك. سجّل الدخول تاني.';
+    if (/not ready to grade|did not come back|did not come/i.test(message)) return 'التصحيح مجاش. إجاباتك محفوظة، جرّب تسلّم تاني.';
+    if (/pick a course/i.test(message)) return 'اختار الكورس الأول.';
+    return message;
+  };
   const [notice, setNotice] = useState('');
   const [now, setNow] = useState(Date.now());
   const submitting = useRef(false);
@@ -85,7 +95,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       if (p.resumed) setNotice(t('You had a paper running, so we put you back in it.', 'كان عندك امتحان شغال، رجّعناك له.'));
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      setError(message === SESSION_EXPIRED_MESSAGE ? t('Your session expired. Sign in again.', 'انتهت جلستك. سجّل الدخول تاني.') : message);
+      setError(message === SESSION_EXPIRED_MESSAGE ? t('Your session expired. Sign in again.', 'انتهت جلستك. سجّل الدخول تاني.') : ar ? arError(message) : message);
       setPhase('pick');
     }
   };
@@ -108,7 +118,8 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
         // nothing to clean
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setError(ar ? arError(message) : message);
       setPhase('taking');
     } finally {
       submitting.current = false;
@@ -242,8 +253,11 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
         <div className="space-y-4">
           <div className={card}>
             <p className="text-sm text-slate-500 dark:text-slate-400">{t('Your score', 'نتيجتك')}</p>
-            <p className="text-3xl font-bold mt-1">
-              {grade.score} / {grade.total}
+            {/* In Arabic the page reads right to left, which flips "1 / 10" into "10 / 1": the score keeps its own direction. */}
+            <p className="text-3xl font-bold mt-1" dir="ltr">
+              <span dir="ltr">
+                {grade.score} / {grade.total}
+              </span>
             </p>
             <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
               {t(
