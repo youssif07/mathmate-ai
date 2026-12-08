@@ -197,6 +197,18 @@ const readInvokeError = async (error: any): Promise<string> => {
   return String(error?.message || '');
 };
 
+// Some refusals carry more than a sentence: the per-question cooldown says how many seconds are
+// left, and the screen counts them down instead of printing a bare error.
+const readInvokePayload = async (error: any): Promise<any> => {
+  try {
+    const response = error?.context;
+    if (response && typeof response.clone === 'function') return await response.clone().json();
+  } catch {
+    // fall through: the caller still has the plain message
+  }
+  return null;
+};
+
 const INITIAL_DOCS: ProfessorDoc[] = [
   {
     id: 'doc-ode-1',
@@ -644,6 +656,14 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   // A student watching a greyed button for forty seconds decides the site is broken. Count the
   // seconds out loud and say what is happening, so the wait looks like work instead of a hang.
   const [solveElapsed, setSolveElapsed] = useState<number>(0);
+  // The server refuses a second question inside a minute of the last finished one. Counting it down
+  // here means the student sees the wait instead of a failed request.
+  const [cooldownLeft, setCooldownLeft] = useState<number>(0);
+  useEffect(() => {
+    if (cooldownLeft <= 0) return;
+    const id = window.setInterval(() => setCooldownLeft((n) => (n > 0 ? n - 1 : 0)), 1000);
+    return () => window.clearInterval(id);
+  }, [cooldownLeft > 0]);
   useEffect(() => {
     if (!isSolving) {
       setSolveElapsed(0);
@@ -965,6 +985,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
         setAnsweredBy((data as any)?.meta?.answeredBy || '');
         if (isGuest && (data as any)?.guest) setGuestLeft(Number((data as any).guest.remaining) || 0);
         setCurrentSolution(data.solution);
+        if (!isGuest) setCooldownLeft(60);
         // The row is written by the server, so the share button picks it up from the next history read.
         wantLatestShare.current = true;
         setHistory((prev) => [
@@ -1021,8 +1042,12 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
           'The tutor took too long to answer. Try again in a minute.'
         );
       } else {
-        const detail = await readInvokeError(err);
-        if (detail === SESSION_EXPIRED_MESSAGE) {
+        const payload = await readInvokePayload(err);
+        const detail = payload?.error ? String(payload.error) : await readInvokeError(err);
+        if (payload?.code === 'cooldown') {
+          setCooldownLeft(Math.max(1, Math.round(Number(payload.retryAfter) || 60)));
+          setErrorMsg(null);
+        } else if (detail === SESSION_EXPIRED_MESSAGE) {
           // Send them to the sign-in screen once instead of leaving a page that keeps failing.
           setErrorMsg(SESSION_EXPIRED_MESSAGE);
           onSignOut?.();
@@ -2258,7 +2283,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
                 <button
                   type="button"
-                  disabled={isSolving}
+                  disabled={isSolving || cooldownLeft > 0}
                   onClick={() => handleSolve()}
                   className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition"
                 >
@@ -2304,10 +2329,23 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   </div>
                 </div>
               )}
+
+              {!isSolving && cooldownLeft > 0 && (
+                <div className="mt-3 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3">
+                  <p className="text-xs font-semibold text-amber-900 dark:text-amber-100">
+                    {lang === 'ar' ? `السؤال الجاي بعد ${cooldownLeft} ثانية` : `Next question in ${cooldownLeft}s`}
+                  </p>
+                  <p className="text-xs text-amber-800 dark:text-amber-300">
+                    {lang === 'ar'
+                      ? 'دقيقة بين كل سؤال والتاني عشان كل الطلبة يلاقوا مكان.'
+                      : 'One minute between questions, so every student gets a turn.'}
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* SOLUTION DISPLAY */}
-            {currentSolution && (
+            {!isSolving && currentSolution && (
               <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
                   <div>
