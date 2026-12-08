@@ -235,10 +235,35 @@ const isMathToken = (tok: string): boolean =>
   /^[A-Za-z][\w']*\([^)]*\)[.,;:]?$/.test(tok) ||
   /^[-+]?\d+(\.\d+)?\/\d+$/.test(tok);
 
-const renderBareMathLine = (line: string) =>
-  line.split(/(\s+)/).map((tok, i) =>
-    tok.trim() && isMathToken(tok) ? <span key={i}>{renderTex(tok, false)}</span> : <span key={i}>{tok}</span>,
-  );
+// A bare-LaTeX run often spans several space-separated tokens, as in
+// "x^3\left(\frac{1}{2}\ln x - \frac{3}{4}\right)". Rendering each token on its own hands KaTeX
+// an unbalanced \left( and it paints the source in red, so tokens are grouped until the TeX
+// balances again.
+const texUnbalanced = (tex: string): boolean => {
+  const count = (re: RegExp) => (tex.match(re) || []).length;
+  return count(/\\left/g) !== count(/\\right/g) || count(/\{/g) !== count(/\}/g);
+};
+
+const renderBareMathLine = (line: string) => {
+  const tokens = line.split(/(\s+)/);
+  const nodes: any[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!tok.trim() || !isMathToken(tok)) {
+      nodes.push(<span key={i}>{tok}</span>);
+      continue;
+    }
+    let tex = tok;
+    let j = i;
+    while (j + 1 < tokens.length && texUnbalanced(tex)) {
+      j += 1;
+      tex += tokens[j];
+    }
+    nodes.push(<span key={i}>{renderTex(tex.trim(), false)}</span>);
+    i = j;
+  }
+  return nodes;
+};
 
 const renderTex = (tex: string, displayMode: boolean) => {
   try {
