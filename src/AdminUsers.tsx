@@ -98,6 +98,9 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [detail, setDetail] = useState<any | null>(null);
   const [detailFor, setDetailFor] = useState<string | null>(null);
+  const [unis, setUnis] = useState<{ id: string; name: string; courses: number }[]>([]);
+  const [grantUni, setGrantUni] = useState('');
+  const [grantNote, setGrantNote] = useState('');
 
   const load = useCallback(async () => {
     if (!supabase) {
@@ -113,6 +116,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     else setRows((r.data || []) as Row[]);
     const ip = await supabase.rpc('staff_ip_bans');
     if (!ip.error) setIps((ip.data || []) as IpBan[]);
+    const ul = await supabase.rpc('universities_list');
+    if (!ul.error) setUnis(((ul.data || []) as { id: string; name: string; courses: number }[]));
     const g = await supabase.rpc('owner_guest_sessions');
     if (!g.error) setGuests((g.data || []) as Guest[]);
   }, [isAdmin]);
@@ -120,6 +125,35 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   useEffect(() => {
     void load();
   }, [load]);
+
+  const grantAccess = async () => {
+    if (!supabase || !detailFor || !grantUni) return;
+    setBusy('grant');
+    setGrantNote('');
+    const r = await supabase.rpc('admin_set_user_university', { p_user: detailFor, p_university: grantUni });
+    setBusy(null);
+    if (r.error) {
+      setGrantNote(r.error.message);
+      return;
+    }
+    setGrantNote(t('Access granted.', 'تم إعطاء الصلاحية.'));
+    setGrantUni('');
+    await openDetail(detailFor);
+  };
+
+  const revokeAccess = async () => {
+    if (!supabase || !detailFor) return;
+    setBusy('revoke');
+    setGrantNote('');
+    const r = await supabase.rpc('admin_clear_user_university', { p_user: detailFor });
+    setBusy(null);
+    if (r.error) {
+      setGrantNote(r.error.message);
+      return;
+    }
+    setGrantNote(t('Access removed.', 'تم سحب الصلاحية.'));
+    await openDetail(detailFor);
+  };
 
   const openDetail = async (id: string) => {
     if (!supabase) return;
@@ -908,6 +942,45 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                       ))}
                     </div>
                   )}
+                </div>
+                <div>
+                  <div className="text-slate-500 mb-1">{t('Give access', 'إعطاء صلاحية')}</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={grantUni}
+                      onChange={(e) => setGrantUni(e.target.value)}
+                      className="flex-1 min-w-[160px] px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    >
+                      <option value="">{t('Pick a university', 'اختر جامعة')}</option>
+                      {unis.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name}
+                          {u.courses ? ` (${u.courses})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      onClick={() => void grantAccess()}
+                      disabled={!grantUni || busy === 'grant'}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      {t('Give access', 'إعطاء')}
+                    </button>
+                    <button
+                      onClick={() => void revokeAccess()}
+                      disabled={busy === 'revoke' || !detail.course_access}
+                      className="px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-40"
+                    >
+                      {t('Remove access', 'سحب')}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {t(
+                      'Giving access sets this account to that university and opens its course files straight away. Removing it takes both back.',
+                      'إعطاء الصلاحية بيربط الحساب بالجامعة دي ويفتح ملفات كورساتها على طول. السحب بيرجع الاتنين.',
+                    )}
+                  </p>
+                  {grantNote && <p className="mt-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">{grantNote}</p>}
                 </div>
                 <div>
                   <div className="text-slate-500 mb-1">{t('Stored signup data', 'بيانات التسجيل المحفوظة')}</div>
