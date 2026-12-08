@@ -471,20 +471,47 @@ const markCooldown = async (spec: ProviderSpec, message: string, msOverride?: nu
   // A "high demand" 503 is per request, not per window: retrying the same model seconds later can work,
   // so it is not parked at all. Only real quota exhaustion and hard errors are remembered.
   // A model with no live worker right now is a temporary gap, not a reason to park it.
-  if (/no worker|no_eligible_worker/i.test(message)) return;
+  // The Horde words it as "No online worker can serve this request", which the old pattern missed, so
+  // a temporary gap in worker supply was parked like a real failure.
+  if (/no worker|no_eligible_worker|no online worker|no eligible worker|no workers available/i.test(message)) return;
   if (isBusy && !dailyQuota && !perMinute) return;
   // An answer that was cut off, or one that came back in the wrong shape, is not the lane being
   // unwell: the first is our own max_tokens ceiling and the second is one bad answer to one question.
   // Both used to fall through to the ten-minute hard-error park below, which is how one truncated
   // answer took a Groq lane out for ten minutes and turned a four-second solve into a minute.
-  const shapeOrLength = /wrong answer shape|cut short|length limit|max_tokens|maxoutputtokens|token limit/i.test(message);
-  let ms = shapeOrLength ? SHAPE_PARK_MS : 10 * 60 * 1000;
+  const shapeOrLength =
+    /wrong answer shape|cut short|length limit|max_tokens|maxoutputtokens|token limit|empty answer|not readable json/i.test(
+      message,
+    );
+  // Every park below is chosen for its reason and none of them inherits a default. The single fallback
+  // used to be ten minutes, so a timeout, a retired model and a real quota exhaustion all cost a lane
+  // the same stretch of the day.
+  const PARK_UNKNOWN_MS = 60 * 1000;
+  const PARK_TIMEOUT_MS = 2 * 60 * 1000;
+  const PARK_TOO_LARGE_MS = 30 * 60 * 1000;
+  const PARK_AUTH_MS = 60 * 60 * 1000;
+  const PARK_GONE_MS = 6 * 60 * 60 * 1000;
+  const authFailed = /\b401\b|\b403\b|unauthorized|forbidden|invalid api key|incorrect api key|authentication/i.test(
+    message,
+  );
+  const modelGone =
+    /\b404\b|\b410\b|model not found|no such model|decommissioned|retired|no longer available|does not exist/i.test(
+      message,
+    );
+  const momentish =
+    /took too long|timed out|timeout|sent nothing back|abort|connection refused|error sending request|error trying to connect|fetch failed|network|socket|ECONN|\b50[234]\b/i.test(
+      message,
+    );
+  let ms = PARK_UNKNOWN_MS;
   if (dailyQuota) {
+    // The only long park: a real allowance that cannot come back before its reset.
     ms = reset;
+  } else if (shapeOrLength) {
+    ms = SHAPE_PARK_MS;
   } else if (/request too large/i.test(message)) {
     // The request is bigger than this model's per-minute output ceiling: retrying the same call in a
     // minute cannot help, so it waits like a hard error instead of a rate limit.
-    ms = 10 * 60 * 1000;
+    ms = PARK_TOO_LARGE_MS;
   } else if (perMinute) {
     const named = /try again in\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s|m\b|seconds?|minutes?)/i.exec(message);
     let wait = 60000;
@@ -495,6 +522,16 @@ const markCooldown = async (spec: ProviderSpec, message: string, msOverride?: nu
       wait = Math.round(wait * 1.2) + 2000;
     }
     ms = Math.min(180000, Math.max(15000, wait));
+  } else if (authFailed) {
+    // A rejected key does not fix itself this minute; someone has to change it.
+    ms = PARK_AUTH_MS;
+  } else if (modelGone) {
+    // A retired model does not come back at all. Six hours stops the pointless round trip without
+    // pretending the lane will heal on its own.
+    ms = PARK_GONE_MS;
+  } else if (momentish) {
+    // A timeout or a dropped connection is usually the provider having a moment, not a dead lane.
+    ms = PARK_TIMEOUT_MS;
   }
   // A lane that answers with the wrong shape has not been rate limited; it is just bad at this
   // question right now. Parking it briefly stops every later student from paying its round trip
