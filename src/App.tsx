@@ -1071,6 +1071,50 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [promoCode, setPromoCode] = useState('');
   const [promoNote, setPromoNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [promoBusy, setPromoBusy] = useState(false);
+
+  // Installing on a phone. Chrome fires beforeinstallprompt only when the site actually qualifies as
+  // an app, so the menu entry appears only when a real install is one tap away, and it fires that
+  // same prompt. iOS has no such event, so there the entry explains Share -> Add to Home Screen.
+  const [installEvent, setInstallEvent] = useState<any>(null);
+  const [installHelp, setInstallHelp] = useState(false);
+  const [appInstalled, setAppInstalled] = useState(false);
+  useEffect(() => {
+    const standalone =
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      (navigator as any).standalone === true;
+    if (standalone) setAppInstalled(true);
+    const onPrompt = (e: any) => {
+      e.preventDefault();
+      setInstallEvent(e);
+    };
+    const onInstalled = () => {
+      setAppInstalled(true);
+      setInstallEvent(null);
+    };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+  const ua = navigator.userAgent || '';
+  const isIos = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && (navigator as any).maxTouchPoints > 1);
+  const canInstall = !appInstalled && (Boolean(installEvent) || isIos);
+  const startInstall = async () => {
+    if (!installEvent) {
+      setInstallHelp(true);
+      return;
+    }
+    installEvent.prompt();
+    try {
+      const choice = await installEvent.userChoice;
+      if (choice?.outcome === 'accepted') setAppInstalled(true);
+    } catch (_e) {
+      // the browser closed its sheet; nothing to report
+    }
+    setInstallEvent(null);
+  };
   const applyPromo = async () => {
     const code = promoCode.trim();
     if (!code || !supabase) return;
@@ -1474,6 +1518,53 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               );
             })}
           </nav>
+
+          {canInstall && (
+            <button
+              onClick={() => void startInstall()}
+              className="mt-1.5 w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/80"
+            >
+              <Download className="w-4 h-4" />
+              <span className="whitespace-nowrap">{lang === 'ar' ? 'ثبّت التطبيق' : 'Install app'}</span>
+            </button>
+          )}
+
+          {installHelp && (
+            <div
+              className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 p-4"
+              onClick={() => setInstallHelp(false)}
+            >
+              <div
+                className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3 text-slate-900 dark:text-slate-100"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h3 className="font-bold">{lang === 'ar' ? 'تثبيت MathMate على الموبايل' : 'Install MathMate on your phone'}</h3>
+                <ol className="text-sm space-y-2 list-decimal ms-5 text-slate-700 dark:text-slate-300">
+                  {lang === 'ar' ? (
+                    <>
+                      <li>افتح الموقع في Safari.</li>
+                      <li>دوس على زرار المشاركة (المربع اللي فيه سهم لفوق).</li>
+                      <li>اختار «إضافة إلى الشاشة الرئيسية».</li>
+                      <li>دوس «إضافة».</li>
+                    </>
+                  ) : (
+                    <>
+                      <li>Open the site in Safari.</li>
+                      <li>Tap the Share button.</li>
+                      <li>Choose "Add to Home Screen".</li>
+                      <li>Tap "Add".</li>
+                    </>
+                  )}
+                </ol>
+                <button
+                  onClick={() => setInstallHelp(false)}
+                  className="w-full rounded-xl bg-indigo-600 text-white px-4 py-2.5 text-sm font-semibold"
+                >
+                  {lang === 'ar' ? 'تمام' : 'Got it'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {userEmail && (
