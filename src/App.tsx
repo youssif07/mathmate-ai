@@ -329,7 +329,7 @@ function MathText({ text }: { text: string }) {
 // The current page lives in the URL (#/users, #/models...), so a refresh, a bookmark and the
 // browser's back button all land on the same page instead of resetting to the solver.
 type Tab = 'dashboard' | 'solver' | 'courses' | 'inbox' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
-const TABS: Tab[] = ['dashboard', 'solver', 'courses', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
+const TABS: Tab[] = ['dashboard', 'solver', 'courses', 'inbox', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
