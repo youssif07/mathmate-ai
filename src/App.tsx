@@ -1970,7 +1970,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     {arErr && <span className="text-[11px] text-rose-600">{arErr}</span>}
                   </div>
                   {arExplain && arShown && (
-                    <div dir="rtl" className="mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+                    <div dir="rtl" className="mm-ar-explain mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
                       <MathText text={arExplain.text} />
                     </div>
                   )}

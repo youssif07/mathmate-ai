@@ -13,3 +13,9 @@
     display: none !important;
   }
 }
+
+
+/* Arabic explanation: right-to-left prose, but formulas keep their own left-to-right order. */
+.mm-ar-explain { text-align: right; }
+.mm-ar-explain .katex,
+.mm-ar-explain .katex * { direction: ltr; unicode-bidi: isolate; }
