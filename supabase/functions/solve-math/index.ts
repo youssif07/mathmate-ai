@@ -2007,7 +2007,18 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
           const retry = await writePaper(true);
           if (retry.questions.length > paper.questions.length) paper = retry;
         }
-        const questions = paper.questions;
+        // The model has a position habit: one paper came back with the right answer first every single
+        // time. The options are shuffled here, so a student cannot learn to always pick the first one.
+        const questions = paper.questions.map((q: any) => {
+          const idx = [0, 1, 2, 3];
+          for (let i = idx.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = idx[i];
+            idx[i] = idx[j];
+            idx[j] = tmp;
+          }
+          return { ...q, options: idx.map((k: number) => q.options[k]), correct: idx.indexOf(Number(q.correct)) };
+        });
         // A short paper is refused rather than sold: the student is charged for five questions or for
         // nothing at all.
         if (questions.length < EXAM_QUESTIONS) {
