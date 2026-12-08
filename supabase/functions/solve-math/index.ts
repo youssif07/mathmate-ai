@@ -195,11 +195,12 @@ const verifyAnswer = (raw: string, jsonMode: boolean): { ok: boolean; reason: st
 };
 
 const PROVIDER_TIMEOUT_MS = 45000;
-// How long a lane that answered in the wrong shape is skipped for. This started at five minutes and
-// that was a mistake: one bad answer from every lane parked the whole chain and the site could not
-// answer at all. A minute is enough to stop the immediate repeat and short enough that a lane is
-// never out of the chain for long.
-const SHAPE_PARK_MS = 60 * 1000;
+// How long a lane that answered in the wrong shape is skipped for. This started at five minutes, then
+// a minute, and both were too long: a wrong shape is one bad answer to one question, not a sick lane,
+// and benching a Groq lane for a minute over it pushed real solves onto Cohere. Twenty seconds is
+// enough to stop the immediate repeat inside the same request and short enough that the next student
+// still gets the fast lane.
+const SHAPE_PARK_MS = 20 * 1000;
 // A lane that takes the connection and then sends nothing back is the expensive failure: it eats a
 // student's whole wait. Headers must arrive inside this window or the lane is dropped.
 const HEAD_TIMEOUT_MS = 15000;
@@ -472,7 +473,12 @@ const markCooldown = async (spec: ProviderSpec, message: string, msOverride?: nu
   // A model with no live worker right now is a temporary gap, not a reason to park it.
   if (/no worker|no_eligible_worker/i.test(message)) return;
   if (isBusy && !dailyQuota && !perMinute) return;
-  let ms = 10 * 60 * 1000;
+  // An answer that was cut off, or one that came back in the wrong shape, is not the lane being
+  // unwell: the first is our own max_tokens ceiling and the second is one bad answer to one question.
+  // Both used to fall through to the ten-minute hard-error park below, which is how one truncated
+  // answer took a Groq lane out for ten minutes and turned a four-second solve into a minute.
+  const shapeOrLength = /wrong answer shape|cut short|length limit|max_tokens|maxoutputtokens|token limit/i.test(message);
+  let ms = shapeOrLength ? SHAPE_PARK_MS : 10 * 60 * 1000;
   if (dailyQuota) {
     ms = reset;
   } else if (/request too large/i.test(message)) {
