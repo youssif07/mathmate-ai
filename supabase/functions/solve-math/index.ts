@@ -2162,16 +2162,20 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
           if (!out.text) return { questions: [] as any[], failed: out };
           return { questions: parseMcq(out.text), failed: null as any };
         };
-        let paper = await writePaper(false);
-        if (paper.failed && !paper.questions.length) {
-          // The first lane could not answer at all; a second ask lets the chain fall through.
-          paper = await writePaper(false);
-          if (paper.failed && !paper.questions.length) return chainError(paper.failed.attempts, paper.failed.configured);
+        // A paper is five questions or nothing. The usual reason a paper comes back short is a reply
+        // that ran out of room under load, so the strict short format is asked up to three times in
+        // total before the paper is refused. The first ask keeps the full prompt, so a quiet chain
+        // still gets the better paper.
+        let paper: any = { questions: [] as any[], failed: null as any };
+        let lastFail: any = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const out = await writePaper(attempt > 0);
+          if (out.failed) lastFail = out.failed;
+          if (out.questions.length > paper.questions.length) paper = out;
+          if (paper.questions.length >= EXAM_QUESTIONS) break;
         }
-        if (paper.questions.length < EXAM_QUESTIONS) {
-          const retry = await writePaper(true);
-          if (retry.questions.length > paper.questions.length) paper = retry;
-        }
+        // No lane answered at all, which is a busy chain rather than a bad paper.
+        if (!paper.questions.length && lastFail) return chainError(lastFail.attempts, lastFail.configured);
         // The model has a position habit: one paper came back with the right answer first every single
         // time. The options are shuffled here, so a student cannot learn to always pick the first one.
         const questions = paper.questions.map((q: any) => {
@@ -2188,7 +2192,7 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
         // nothing at all.
         if (questions.length < EXAM_QUESTIONS) {
           return jsonResponse(
-            { error: 'The exam could not be written from this course sheets. Try again in a moment.', code: 'exam_no_questions' },
+            { error: 'The exam could not be written from this course sheet. Try again in a moment.', code: 'exam_no_questions' },
             502,
           );
         }
