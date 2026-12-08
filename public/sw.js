@@ -3,9 +3,11 @@
 // new deploy reaches the phone on the next load. The cache is only a fallback for offline use.
 // Nothing cross-origin is touched, so the Google sign-in redirect, the Supabase calls and the KaTeX
 // CDN behave exactly as they do without it.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const ASSET_CACHE = `mathmate-assets-${VERSION}`;
-const PAGE_CACHE = `mathmate-pages-${VERSION}`;
+// The page cache keeps a name with no version in it on purpose: a version bump must never leave
+// a phone with no shell to paint while the network is slow.
+const PAGE_CACHE = 'mathmate-pages';
 
 const SHELL_URL = new URL('./index.html', self.location).href;
 
@@ -31,6 +33,8 @@ self.addEventListener('activate', (event) => {
     (async () => {
       // Drop every cache from an older version, so an old bundle can never be served again.
       const keep = new Set([ASSET_CACHE, PAGE_CACHE]);
+      // PAGE_CACHE has a stable name, so the shell survives a version bump and a slow network still
+      // has something to paint.
       const names = await caches.keys();
       await Promise.all(
         names.filter((n) => n.startsWith('mathmate-') && !keep.has(n)).map((n) => caches.delete(n)),
@@ -52,15 +56,16 @@ self.addEventListener('fetch', (event) => {
   const isCode = /\.(?:js|css)$/i.test(url.pathname);
   const isStatic = /\/assets\/|\.(?:png|jpg|jpeg|svg|webp|woff2?)$/i.test(url.pathname);
 
-  // A page load goes to the network first, so a deploy is visible on the very next load. The
-  // cached shell is kept only for a slow or dead connection, and it answers after a short wait
-  // instead of being served ahead of the fresh page. Serving the page from cache first is what
-  // used to hide a new build until the second or third visit.
+  // A page load paints from the cached shell at once, and takes the network version only when it
+  // answers almost immediately. Waiting on the network first is what left a phone on a blank page:
+  // on a slow connection the request does not settle, so there is nothing to paint until a refresh.
+  // Here the worst case is the short window below, and the refresh still lands for the next visit.
   const isPage = req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html');
   if (isPage) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(PAGE_CACHE);
+        const hit = (await cache.match(req)) || (await cache.match(SHELL_URL));
         const fresh = fetch(req, { cache: 'no-store' }).then((res) => {
           if (res && res.ok) {
             cache.put(req, res.clone());
@@ -68,19 +73,25 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         });
-        try {
-          const res = await Promise.race([
-            fresh,
-            new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 3500)),
-          ]);
-          if (res && res.ok) return res;
-        } catch (_e) {
-          // slow or offline: the cached shell answers below
+        const raceWith = (ms) =>
+          Promise.race([fresh, new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), ms))]);
+        if (hit) {
+          try {
+            const res = await raceWith(1500);
+            if (res && res.ok) return res;
+          } catch (_e) {
+            // slow network: the cached shell answers now
+          }
+          event.waitUntil(fresh.catch(() => null));
+          return hit;
         }
-        const hit = (await cache.match(req)) || (await cache.match(SHELL_URL));
-        if (hit) return hit;
-        const res = await fresh.catch(() => null);
-        if (res) return res;
+        // First ever visit, nothing cached: wait a bounded time, then say something instead of nothing.
+        try {
+          const res = await raceWith(12000);
+          if (res) return res;
+        } catch (_e) {
+          // fall through to the message below
+        }
         return new Response(
           '<!doctype html><meta charset="utf-8"><title>MathMate AI</title><body style="margin:0;background:#020617;color:#e2e8f0;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh">MathMate AI is offline. Reconnect and reload.</body>',
           { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
