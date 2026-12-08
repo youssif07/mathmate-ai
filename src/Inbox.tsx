@@ -107,7 +107,9 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   // control inside the ticket opens on the current state instead of guessing.
   const [blocks, setBlocks] = useState<Record<string, { support: string | null; solve: string | null }>>({});
   const [blockTarget, setBlockTarget] = useState<'support' | 'solve' | 'both'>('support');
-  const [blockDuration, setBlockDuration] = useState<'1h' | '24h' | '7d' | '30d' | 'forever'>('24h');
+  // A number plus a unit, because a fixed list of presets cannot express what he actually types.
+  const [blockValue, setBlockValue] = useState('24');
+  const [blockUnit, setBlockUnit] = useState<'minutes' | 'hours' | 'days' | 'months'>('hours');
 
   const [profs, setProfs] = useState<{ user_id: string; full_name: string | null; email: string | null }[]>([]);
   const [askTo, setAskTo] = useState('');
@@ -117,6 +119,18 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   const [people, setPeople] = useState<Recipient[]>([]);
   const [to, setTo] = useState('');
   const [compose, setCompose] = useState('');
+
+  // Show the exact moment the block ends, in his own clock, before he applies it.
+  const previewEnd = (() => {
+    const v = Number(blockValue);
+    if (!Number.isFinite(v) || v < 1) return ar ? 'اكتب رقم 1 على الأقل' : 'type at least 1';
+    const d = new Date();
+    if (blockUnit === 'minutes') d.setMinutes(d.getMinutes() + v);
+    else if (blockUnit === 'hours') d.setHours(d.getHours() + v);
+    else if (blockUnit === 'days') d.setDate(d.getDate() + v);
+    else d.setMonth(d.getMonth() + v);
+    return d.toLocaleString(ar ? 'ar-EG' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  })();
 
   const loadBlocks = useCallback(async () => {
     if (!staff) return;
@@ -138,12 +152,19 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
     void loadBlocks();
   }, [ar, loadBlocks]);
 
-  const applyBlock = async (duration: string) => {
+  const applyBlock = async (mode: 'timed' | 'forever' | 'lift') => {
     const row = threads.find((t) => t.id === openId);
     if (!row?.other_id) return;
     setBusy(true);
     setErr('');
-    const { error } = await db.rpc('admin_set_block', { p_user: row.other_id, p_target: blockTarget, p_duration: duration });
+    const unit = mode === 'timed' ? blockUnit : mode;
+    const value = mode === 'timed' ? Number(blockValue) : 0;
+    if (mode === 'timed' && (!Number.isFinite(value) || value < 1)) {
+      setBusy(false);
+      setErr(ar ? 'اكتب رقم أكبر من صفر.' : 'Type a number of at least 1.');
+      return;
+    }
+    const { error } = await db.rpc('admin_set_block', { p_user: row.other_id, p_target: blockTarget, p_value: value, p_unit: unit });
     setBusy(false);
     if (error) {
       setErr(friendly(error.message, ar));
@@ -593,6 +614,9 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                           </div>
                         );
                       })()}
+                      <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                        {ar ? `ينتهي: ${previewEnd} (بتوقيتك)` : `Ends: ${previewEnd} (your time)`}
+                      </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <select
                           value={blockTarget}
@@ -603,23 +627,36 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                           <option value="solve">{ar ? 'الحل' : 'Solving'}</option>
                           <option value="both">{ar ? 'الاتنين' : 'Both'}</option>
                         </select>
+                        <input
+                          type="number"
+                          min={1}
+                          value={blockValue}
+                          onChange={(e) => setBlockValue(e.target.value)}
+                          className="w-16 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]"
+                        />
                         <select
-                          value={blockDuration}
-                          onChange={(e) => setBlockDuration(e.target.value as '1h' | '24h' | '7d' | '30d' | 'forever')}
+                          value={blockUnit}
+                          onChange={(e) => setBlockUnit(e.target.value as 'minutes' | 'hours' | 'days' | 'months')}
                           className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]"
                         >
-                          <option value="1h">{ar ? 'ساعة' : '1 hour'}</option>
-                          <option value="24h">{ar ? '24 ساعة' : '24 hours'}</option>
-                          <option value="7d">{ar ? '7 أيام' : '7 days'}</option>
-                          <option value="30d">{ar ? '30 يوم' : '30 days'}</option>
-                          <option value="forever">{ar ? 'لحد ما أرفعه' : 'Until I lift it'}</option>
+                          <option value="minutes">{ar ? 'دقائق' : 'minutes'}</option>
+                          <option value="hours">{ar ? 'ساعات' : 'hours'}</option>
+                          <option value="days">{ar ? 'أيام' : 'days'}</option>
+                          <option value="months">{ar ? 'شهور' : 'months'}</option>
                         </select>
                         <button
-                          onClick={() => void applyBlock(blockDuration)}
+                          onClick={() => void applyBlock('timed')}
                           disabled={busy}
                           className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold disabled:opacity-50"
                         >
                           {ar ? 'احظر' : 'Block'}
+                        </button>
+                        <button
+                          onClick={() => void applyBlock('forever')}
+                          disabled={busy}
+                          className="px-2.5 py-1 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold disabled:opacity-50"
+                        >
+                          {ar ? 'لحد ما أرفعه' : 'Until I lift it'}
                         </button>
                         <button
                           onClick={() => void applyBlock('lift')}
