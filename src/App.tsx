@@ -334,6 +334,41 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     setReqMsg(lang === 'ar' ? 'تم إرسال الطلب. هيتراجع ويوصلك الرد في الرسائل.' : 'Request sent. It is being reviewed; the answer arrives in your Inbox.');
   };
 
+  const explainInArabic = async () => {
+    if (!supabase || !currentSolution) return;
+    const key = `${currentSolution.finalAnswer}||${currentSolution.given}`;
+    const cached = arExplainCache.current[key];
+    if (cached) {
+      setArExplain({ key, text: cached });
+      setArShown((prev) => (arExplain?.key === key ? !prev : true));
+      return;
+    }
+    setArBusy(true);
+    setArErr('');
+    try {
+      const { data, error } = await supabase.functions.invoke('solve-math', {
+        body: {
+          mode: 'explain_ar',
+          question: questionInput,
+          solution: currentSolution,
+          course: activeCourse,
+          openMath: isOpenMath,
+        },
+      });
+      if (error) throw new Error(error.message);
+      const payload = data as { explanation?: string; error?: string };
+      if (payload?.error) throw new Error(payload.error);
+      const text = String(payload?.explanation || '').trim();
+      if (!text) throw new Error('The explanation came back empty.');
+      arExplainCache.current[key] = text;
+      setArExplain({ key, text });
+      setArShown(true);
+    } catch (e) {
+      setArErr(String((e as Error).message || e));
+    }
+    setArBusy(false);
+  };
+
   const saveName = async () => {
     if (!supabase) return;
     const r = await supabase.rpc('set_my_name', { p_name: nameDraft.trim() });
@@ -480,6 +515,13 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [isSolving, setIsSolving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentSolution, setCurrentSolution] = useState<SolutionResult | null>(null);
+  // Arabic re-explanation of the solution on screen. It explains the same steps instead of
+  // solving again, and it is cached per solution so a second tap costs nothing.
+  const arExplainCache = useRef<Record<string, string>>({});
+  const [arExplain, setArExplain] = useState<{ key: string; text: string } | null>(null);
+  const [arBusy, setArBusy] = useState(false);
+  const [arErr, setArErr] = useState('');
+  const [arShown, setArShown] = useState(false);
   // Which provider/model actually answered the last solve, straight from the server.
   const [answeredBy, setAnsweredBy] = useState<string>('');
   // Multi-problem PDFs: what the splitter found, what the student kept, and how far the run has got.
@@ -1908,6 +1950,31 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     <MathText text={currentSolution.additionalExplanation} />
                   </div>
                 )}
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => void explainInArabic()}
+                      disabled={arBusy}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold disabled:opacity-50"
+                    >
+                      {arBusy
+                        ? '...'
+                        : arExplain && arShown
+                          ? 'إخفاء الشرح بالعربي'
+                          : 'اشرح بالعربي'}
+                    </button>
+                    <span className="text-[11px] text-slate-500">
+                      {arBusy ? 'بجهّز الشرح...' : 'نفس الحل، مشروح بالعربي'}
+                    </span>
+                    {arErr && <span className="text-[11px] text-rose-600">{arErr}</span>}
+                  </div>
+                  {arExplain && arShown && (
+                    <div dir="rtl" className="mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+                      <MathText text={arExplain.text} />
+                    </div>
+                  )}
+                </div>
 
                 {/* Retrieved Reference Excerpts */}
                 {currentSolution.matchedExamples?.length > 0 && (

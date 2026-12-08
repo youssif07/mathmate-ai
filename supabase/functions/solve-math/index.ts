@@ -379,6 +379,40 @@ Respond clearly in ${body.language === 'ar' ? 'Arabic' : 'English'} using KaTeX 
       });
     }
 
+    // 2b. Arabic re-explanation of a solution that already exists. Same steps, same answer, no
+    // second solve: cheap and fast, and the student keeps the result they already have.
+    if (body.mode === 'explain_ar') {
+      const sol = body.solution || {};
+      const steps = Array.isArray(sol.stepByStep)
+        ? sol.stepByStep.map((step: any, i: number) => `${i + 1}) ${step}`).join('\n')
+        : '';
+      const prompt = `You are MathMate AI, a mathematics tutor for Egyptian university students.
+A student already has the solution below and wants the same solution explained in Arabic. Do not solve the problem again and do not change the answer.
+
+Question: ${body.question || ''}
+Given: ${sol.given || ''}
+Required: ${sol.required || ''}
+Formula used: ${sol.relevantFormula || ''}
+Steps:
+${steps}
+Final answer: ${sol.finalAnswer || ''}
+Extra note: ${sol.additionalExplanation || ''}
+
+Write the explanation in Modern Standard Arabic that an Egyptian student reads easily: short sentences, plain everyday wording, no flowery language.
+Rules:
+- Explain the same steps in the same order and reach the same final answer.
+- Keep every formula, symbol and number in LaTeX exactly as written ($...$ inline, $$...$$ display). Never turn a formula into words.
+- Use the standard Arabic maths terms Egyptian students learn (المشتقة، التكامل، النهاية، القاعدة، التعويض) and keep Latin letters and symbols unchanged.
+- Number the steps the same way as the solution.
+- Return plain text only: short paragraphs and numbered steps, no JSON and no markdown headings.`;
+      const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);
+      if (!res.text) return chainError(res.attempts, res.configured);
+      return jsonResponse({
+        explanation: normalizeMathDelimiters(res.text),
+        meta: { provider: res.spec!.id, model: res.spec!.model, answeredBy: res.spec!.label, attempts: res.attempts },
+      });
+    }
+
     // 3. Solve New Question with Professor RAG Style
     const referencesText = openMath
       ? ''
