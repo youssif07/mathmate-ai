@@ -356,10 +356,21 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
         },
       });
       if (error) throw new Error(error.message);
-      const payload = data as { explanation?: string; error?: string };
+      const payload = data as { explanation?: unknown; error?: string };
       if (payload?.error) throw new Error(payload.error);
-      const text = String(payload?.explanation || '').trim();
-      if (!text) throw new Error('The explanation came back empty.');
+      const raw = payload?.explanation;
+      const parsed =
+        typeof raw === 'string'
+          ? { intro: '', steps: [raw], closing: '' }
+          : {
+              intro: String((raw as { intro?: string })?.intro || ''),
+              steps: Array.isArray((raw as { steps?: unknown })?.steps)
+                ? ((raw as { steps: unknown[] }).steps || []).map((step) => String(step))
+                : [],
+              closing: String((raw as { closing?: string })?.closing || ''),
+            };
+      if (!parsed.steps.length && !parsed.intro) throw new Error('The explanation came back empty.');
+      const text = JSON.stringify(parsed);
       arExplainCache.current[key] = text;
       setArExplain({ key, text });
       setArShown(true);
@@ -2018,11 +2029,32 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     </span>
                     {arErr && <span className="text-[11px] text-rose-600">{arErr}</span>}
                   </div>
-                  {arExplain && arShown && (
-                    <div dir="rtl" className="mm-ar-explain mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
-                      <MathText text={arExplain.text} />
-                    </div>
-                  )}
+                  {arExplain && arShown && (() => {
+                    let parts: { intro: string; steps: string[]; closing: string } = {
+                      intro: '',
+                      steps: [arExplain.text],
+                      closing: '',
+                    };
+                    try {
+                      const parsed = JSON.parse(arExplain.text);
+                      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.steps)) parts = parsed;
+                    } catch {
+                      // plain text fallback
+                    }
+                    return (
+                      <div dir="rtl" className="mm-ar-explain mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200 space-y-2">
+                        {parts.intro && <p><MathText text={parts.intro} /></p>}
+                        {parts.steps.length > 0 && (
+                          <ol className="list-decimal pr-5 space-y-1.5">
+                            {parts.steps.map((step, i) => (
+                              <li key={i}><MathText text={step} /></li>
+                            ))}
+                          </ol>
+                        )}
+                        {parts.closing && <p className="font-semibold"><MathText text={parts.closing} /></p>}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Retrieved Reference Excerpts */}

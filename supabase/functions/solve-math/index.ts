@@ -380,36 +380,52 @@ Respond clearly in ${body.language === 'ar' ? 'Arabic' : 'English'} using KaTeX 
     }
 
     // 2b. Arabic re-explanation of a solution that already exists. Same steps, same answer, no
-    // second solve: cheap and fast, and the student keeps the result they already have.
+    // second solve. Structured JSON keeps the model from echoing the prompt back as prose.
     if (body.mode === 'explain_ar') {
       const sol = body.solution || {};
       const steps = Array.isArray(sol.stepByStep)
         ? sol.stepByStep.map((step: any, i: number) => `${i + 1}) ${step}`).join('\n')
         : '';
-      const prompt = `You are MathMate AI, a mathematics tutor for Egyptian university students.
-A student already has the solution below and wants the same solution explained in Arabic. Do not solve the problem again and do not change the answer.
+      const prompt = `You explain a maths solution to an Egyptian university student in Egyptian colloquial Arabic (العامية المصرية), the way a student explains it to a classmate.
 
-Question: ${body.question || ''}
+The solution to explain:
 Given: ${sol.given || ''}
 Required: ${sol.required || ''}
 Formula used: ${sol.relevantFormula || ''}
 Steps:
 ${steps}
 Final answer: ${sol.finalAnswer || ''}
-Extra note: ${sol.additionalExplanation || ''}
 
-Write the explanation in Egyptian colloquial Arabic (العامية المصرية), the way a student explains a problem to a classmate. Not Modern Standard Arabic, not formal written Arabic.
-Rules:
-- Talk like an Egyptian student: بنجيب، بنقسم، بنعوّض، نطلع، خد بالك، يعني، كده. No formal phrases like "يتعين" or "نقوم بـ" or "وعليه فإن".
-- Explain the same steps in the same order and reach the same final answer.
-- Keep every formula, symbol and number in LaTeX exactly as written ($...$ inline, $$...$$ display). Never turn a formula into words.
-- Use the maths terms the way they are said in Egyptian lecture halls (المشتقة، التكامل، النهاية، نفكّك، نعوّض، نقلب الكسر) and keep Latin letters and symbols unchanged.
-- Number the steps the same way as the solution.
-- Return plain text only: short paragraphs and numbered steps, no JSON and no markdown headings.`;
-      const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);
+Write the explanation in Egyptian colloquial Arabic, not Modern Standard Arabic: بنجيب، بنقسم، بنعوّض، نطلع، خد بالك، يعني، كده. No formal phrases like "يتعين" or "نقوم بـ".
+Explain the same steps in the same order and reach the same final answer. Never change the result.
+Keep every formula, symbol and number in LaTeX exactly as written ($...$ inline, $$...$$ display). Never turn a formula into words.
+Use the maths words students actually say in Egyptian lecture halls (المشتقة، التكامل، النهاية، نفكّك، نعوّض) and keep Latin letters as they are.
+
+Return ONLY valid JSON with this shape:
+{
+  "intro": "one short sentence in Egyptian Arabic saying what the problem wants",
+  "steps": ["first step in Egyptian Arabic with its formula", "second step", "..."],
+  "closing": "one short sentence confirming the final answer"
+}`;
+      const res = await runChain(prompt, [{ text: prompt }], true, requestedModel, false);
       if (!res.text) return chainError(res.attempts, res.configured);
+      let parsed: any = null;
+      try {
+        parsed = normalizeMathDelimiters(parseJsonBlock(res.text));
+      } catch {
+        parsed = { intro: '', steps: [normalizeMathDelimiters(res.text)], closing: '' };
+      }
+      const stepsOut = Array.isArray(parsed.steps)
+        ? parsed.steps.map((step: any) => String(step))
+        : String(parsed.steps || '')
+            .split(/\n+/)
+            .filter(Boolean);
       return jsonResponse({
-        explanation: normalizeMathDelimiters(res.text),
+        explanation: {
+          intro: String(parsed.intro || ''),
+          steps: stepsOut,
+          closing: String(parsed.closing || ''),
+        },
         meta: { provider: res.spec!.id, model: res.spec!.model, answeredBy: res.spec!.label, attempts: res.attempts },
       });
     }
