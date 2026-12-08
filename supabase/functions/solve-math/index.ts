@@ -398,11 +398,12 @@ ${steps}
 Final answer: ${sol.finalAnswer || ''}
 Extra note: ${sol.additionalExplanation || ''}
 
-Write the explanation in Modern Standard Arabic that an Egyptian student reads easily: short sentences, plain everyday wording, no flowery language.
+Write the explanation in Egyptian colloquial Arabic (العامية المصرية), the way a student explains a problem to a classmate. Not Modern Standard Arabic, not formal written Arabic.
 Rules:
+- Talk like an Egyptian student: بنجيب، بنقسم، بنعوّض، نطلع، خد بالك، يعني، كده. No formal phrases like "يتعين" or "نقوم بـ" or "وعليه فإن".
 - Explain the same steps in the same order and reach the same final answer.
 - Keep every formula, symbol and number in LaTeX exactly as written ($...$ inline, $$...$$ display). Never turn a formula into words.
-- Use the standard Arabic maths terms Egyptian students learn (المشتقة، التكامل، النهاية، القاعدة، التعويض) and keep Latin letters and symbols unchanged.
+- Use the maths terms the way they are said in Egyptian lecture halls (المشتقة، التكامل، النهاية، نفكّك، نعوّض، نقلب الكسر) and keep Latin letters and symbols unchanged.
 - Number the steps the same way as the solution.
 - Return plain text only: short paragraphs and numbered steps, no JSON and no markdown headings.`;
       const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);

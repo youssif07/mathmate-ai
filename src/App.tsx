@@ -2010,11 +2010,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       {arBusy
                         ? '...'
                         : arExplain && arShown
-                          ? 'إخفاء الشرح بالعربي'
-                          : 'اشرح بالعربي'}
+                          ? 'إخفاء الشرح'
+                          : 'اشرح بالمصري'}
                     </button>
                     <span className="text-[11px] text-slate-500">
-                      {arBusy ? 'بجهّز الشرح...' : 'نفس الحل، مشروح بالعربي'}
+                      {arBusy ? 'بجهّز الشرح...' : 'نفس الحل، بالعامية المصرية'}
                     </span>
                     {arErr && <span className="text-[11px] text-rose-600">{arErr}</span>}
                   </div>
