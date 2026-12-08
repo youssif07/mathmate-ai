@@ -207,9 +207,9 @@ const HEAD_TIMEOUT_MS = 15000;
 // Hard ceiling for the whole chain: no single dead provider can eat the visitor's whole wait.
 const CHAIN_BUDGET_MS = 80000;
 const MIN_ATTEMPT_MS = 6000;
-// The app gives up on a solve at 100s. A second pass over the chain has to fit inside what is left of
-// that, so it gets a short budget of its own and is skipped outright when the first pass used it all.
-const SOLVE_DEADLINE_MS = 90000;
+// A solve is capped at 30 seconds. Past that the student gets a fast, honest "try again" instead of a
+// late answer: a solution nobody is still waiting for is worth less than the next attempt.
+const SOLVE_DEADLINE_MS = 24000;
 // The deadline governs, not a pass count: a slow success beats a fast failure. The pass count is
 // only a safety net against a loop that somehow never sleeps, and the gap between passes is what
 // the provider itself asks for.
@@ -3013,12 +3013,38 @@ ${body.question || ''}`;
       parsed = cached;
       lastRes = { spec: { id: 'cache', model: 'answer-cache', label: 'Answer cache' }, attempts: [], parsed: cached };
     } else {
-      lastRes = await runChainUntilDeadline(questionText, parts, true, solveModel, imageOnly);
+      // The chain bounds itself, but one request in a burst of 30 never came back at all. This race
+      // is the guarantee that the cap holds whatever a lane does.
+      const hardStop = new Promise<any>((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              parsed: null,
+              configured: true,
+              attempts: [{ provider: 'Deadline', error: 'stopped at the 30 second cap' }],
+            }),
+          SOLVE_DEADLINE_MS + 1500,
+        ),
+      );
+      lastRes = await Promise.race([
+        runChainUntilDeadline(questionText, parts, true, solveModel, imageOnly),
+        hardStop,
+      ]);
       parsed = lastRes.parsed || null;
     }
     if (!parsed) {
-      // Nothing was delivered, so nothing is taken from the allowance.
-      return chainError(lastRes.attempts, lastRes.configured);
+      // Nothing was delivered, so nothing is taken from the allowance and no cooldown starts: the
+      // student can ask again immediately.
+      if (!lastRes.configured) return chainError(lastRes.attempts, lastRes.configured);
+      return jsonResponse(
+        {
+          error:
+            'This one did not finish within 30 seconds. Tap Solve again, or paste a shorter version of the question.',
+          code: 'timed_out',
+          attempts: lastRes.attempts,
+        },
+        504,
+      );
     }
     if (!cached) {
       try {
