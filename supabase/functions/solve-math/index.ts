@@ -143,6 +143,9 @@ const verifyAnswer = (raw: string, jsonMode: boolean): { ok: boolean; reason: st
 };
 
 const PROVIDER_TIMEOUT_MS = 45000;
+// A lane that takes the connection and then sends nothing back is the expensive failure: it eats a
+// student's whole wait. Headers must arrive inside this window or the lane is dropped.
+const HEAD_TIMEOUT_MS = 15000;
 // Hard ceiling for the whole chain: no single dead provider can eat the visitor's whole wait.
 const CHAIN_BUDGET_MS = 80000;
 const MIN_ATTEMPT_MS = 6000;
@@ -156,6 +159,33 @@ const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs = PROV
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+  }
+};
+
+// One provider exchange under a single deadline that also covers reading the body, because a lane
+// that answers with headers and then trickles is exactly the case a header-only timer misses.
+const providerFetch = async (url: string, init: RequestInit, timeoutMs: number) => {
+  const controller = new AbortController();
+  const headMs = Math.min(HEAD_TIMEOUT_MS, timeoutMs);
+  let stalled = false;
+  const total = setTimeout(() => controller.abort(), timeoutMs);
+  const head = setTimeout(() => {
+    stalled = true;
+    controller.abort();
+  }, headMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    clearTimeout(head);
+    const text = await res.text();
+    return { res, text };
+  } catch (e) {
+    const m = e instanceof Error ? e.message : String(e);
+    if (stalled) throw new Error('accepted the request but sent nothing back within ' + Math.round(headMs / 1000) + 's');
+    if (/abort/i.test(m)) throw new Error('took too long to answer (timed out)');
+    throw e;
+  } finally {
+    clearTimeout(total);
+    clearTimeout(head);
   }
 };
 
@@ -191,7 +221,7 @@ const callOpenAiChat = async (opts: {
   timeoutMs?: number;
 }) => {
   const url = `${opts.baseUrl.replace(/\/$/, '')}/chat/completions`;
-  const res = await fetchWithTimeout(url, {
+  const { res, text } = await providerFetch(url, {
     method: 'POST',
     headers: {
       // A few free endpoints are open and refuse a bogus bearer, so the key "none" means
@@ -206,10 +236,16 @@ const callOpenAiChat = async (opts: {
       max_tokens: opts.maxTokens,
     }),
   }, opts.timeoutMs ?? PROVIDER_TIMEOUT_MS);
-  const data = await res.json();
+  let data: any = null;
+  try {
+    data = JSON.parse(text);
+  } catch (_e) {
+    data = null;
+  }
   if (!res.ok || data?.error) {
     throw new Error(data?.error?.message || `Request failed (${res.status}).`);
   }
+  if (!data) throw new Error('The answer was not readable JSON.');
   if (data.choices?.[0]?.finish_reason === 'length') {
     throw new Error('The answer was cut short before it finished (the model reached its length limit). Try again, or pick another model.');
   }
@@ -342,7 +378,16 @@ const msUntilMonthlyReset = () => {
 const markCooldown = async (spec: ProviderSpec, message: string) => {
   const key = serverKey();
   if (!key) return;
-  const isQuota = /quota|rate limit|429|free-models-per-day|exceeded/i.test(message);
+  // Two different limits used to be parked the same way, and that was the bug: a "try again in 10s"
+  // tokens-per-minute limit took the lane out for the rest of the day. A per-minute limit now parks
+  // the lane only for the wait the provider names; only a real daily or monthly allowance waits for
+  // its reset.
+  const dailyQuota =
+    /free-models-per-day|per day|per-day|daily|monthly|exceeded your current quota|quota exceeded for metric|check your plan and billing/i.test(
+      message,
+    );
+  const perMinute =
+    /per minute|per-minute|tokens per minute|requests per minute|\bTPM\b|\bRPM\b|\bOTPM\b|rate limit|429/i.test(message);
   // A "high demand" 503 clears in seconds, so it parks a model only briefly; real quota lasts until reset.
   const isBusy = /high demand|503|temporarily|unavailable/i.test(message);
   // Gemini's free quotas reset at midnight Pacific; OpenRouter's free-model counter resets at midnight UTC.
@@ -356,8 +401,25 @@ const markCooldown = async (spec: ProviderSpec, message: string) => {
   // so it is not parked at all. Only real quota exhaustion and hard errors are remembered.
   // A model with no live worker right now is a temporary gap, not a reason to park it.
   if (/no worker|no_eligible_worker/i.test(message)) return;
-  if (isBusy && !isQuota) return;
-  const ms = isQuota ? reset : 10 * 60 * 1000;
+  if (isBusy && !dailyQuota && !perMinute) return;
+  let ms = 10 * 60 * 1000;
+  if (dailyQuota) {
+    ms = reset;
+  } else if (/request too large/i.test(message)) {
+    // The request is bigger than this model's per-minute output ceiling: retrying the same call in a
+    // minute cannot help, so it waits like a hard error instead of a rate limit.
+    ms = 10 * 60 * 1000;
+  } else if (perMinute) {
+    const named = /try again in\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s|m\b|seconds?|minutes?)/i.exec(message);
+    let wait = 60000;
+    if (named) {
+      const value = Number(named[1]);
+      const unit = named[2].toLowerCase();
+      wait = unit === 'ms' ? value : unit.startsWith('m') ? value * 60000 : value * 1000;
+      wait = Math.round(wait * 1.2) + 2000;
+    }
+    ms = Math.min(180000, Math.max(15000, wait));
+  }
   try {
     await fetchWithTimeout(COOLDOWN_URL + '?on_conflict=provider,model', {
       method: 'POST',
@@ -1641,6 +1703,248 @@ Return ONLY valid JSON:
       } catch (e) {
         return jsonResponse({ labels: [], error: String((e as Error)?.message || e), attempts: laneErrors });
       }
+    }
+
+    // 2a-e. Practice exams. The paper is written here, never in the browser, and the reference
+    // answers never leave the server. One exam per course per day on its own allowance, and no
+    // solve credit is ever touched by this path.
+    if (body.mode === 'exam_paper' || body.mode === 'exam_grade') {
+      const examBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const examUser = await authUser(examBearer);
+      if (!examUser) return jsonResponse({ error: 'Sign in first.', code: 'not_signed_in' }, 401);
+
+      const rpcAs = async (fn: string, args: unknown, admin: boolean) => {
+        const headers = admin
+          ? serverHeaders()
+          : { apikey: ANON_KEY, Authorization: 'Bearer ' + examBearer, 'Content-Type': 'application/json' };
+        const res = await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/rpc/' + fn,
+          { method: 'POST', headers, body: JSON.stringify(args) },
+          20000,
+        );
+        if (!res.ok) throw new Error(fn + ' failed (' + res.status + ')');
+        return await res.json();
+      };
+      const asArray = (v: any) => (Array.isArray(v) ? v : v ? [v] : []);
+
+      if (body.mode === 'exam_paper') {
+        const courseId = String(body.courseId || '').trim();
+        if (!courseId) return jsonResponse({ error: 'Pick a course first.', code: 'no_course' }, 400);
+        let gate: any = null;
+        try {
+          gate = asArray(await rpcAs('exam_can_start', { p_course: courseId }, false))[0];
+        } catch (e) {
+          return jsonResponse(
+            { error: 'Could not start an exam right now.', code: 'exam_gate', detail: String((e as Error)?.message || e) },
+            502,
+          );
+        }
+        if (!gate?.allowed) {
+          return jsonResponse({ error: gate?.reason || 'An exam is not available right now.', code: 'exam_limit' });
+        }
+        // A paper that is still running is handed back instead of a new one, so a refresh does not
+        // burn the day's exam.
+        if (gate.attempt_id) {
+          const existing = asArray(await rpcAs('exam_get', { p_id: gate.attempt_id }, false))[0];
+          if (existing) {
+            return jsonResponse({
+              attemptId: existing.id,
+              courseId: existing.course_id,
+              expiresAt: existing.expires_at,
+              questions: existing.questions,
+              resumed: true,
+            });
+          }
+        }
+        const sheets = asArray(await rpcAs('exam_sheet_context', { p_course: courseId, p_limit: 10 }, false));
+        if (!sheets.length) {
+          return jsonResponse(
+            { error: 'This course has no indexed sheets yet, so an exam cannot be built from it.', code: 'no_sheets' },
+            200,
+          );
+        }
+        const material = sheets
+          .map((sh: any, i: number) => `--- Sheet ${i + 1}: ${sh.title || 'lecture sheet'}\n${String(sh.body || '').slice(0, 1200)}`)
+          .join('\n\n');
+        const prompt = `You are a university mathematics professor writing a practice exam for your own course.
+
+Use ONLY the lecture sheet excerpts below. Every question must be answerable from this material, in the notation and method used there. If the material covers only part of a topic, stay inside what it covers.
+
+${material}
+
+Write 10 exam questions, in the order the course would teach them, going from straightforward to harder.
+
+Rules:
+- Each question must be solvable on paper in about two minutes and must have a definite answer.
+- Write the question plainly, with no hint about the method.
+- Give a short reference answer: the final result, and the key step if the result alone is not enough to grade by.
+- Give each question a topic of 1 to 4 words in English, reusing the same wording when two questions are on the same topic.
+- No multiple choice. No "explain" questions that cannot be graded against a reference answer.
+
+Return ONLY this plain-text format, one block per question, numbered 1 to 10, and nothing else:
+
+Q1: the question
+A1: the reference answer, under 25 words
+T1: the topic, 1 to 4 words
+
+Q2: the question
+A2: the reference answer, under 25 words
+T2: the topic, 1 to 4 words
+
+... and so on up to Q10.`;
+
+        // A model that rambles past its token budget comes back as broken JSON, so the paper is
+        // asked for twice: the second time with a compact-answer instruction. Only a paper that is
+        // still short after both tries is refused.
+        const writePaper = async (compact: boolean) => {
+          const ask = compact
+            ? prompt +
+              '\n\nIMPORTANT: keep every reference answer under 15 words and write exactly ten blocks, Q1 to Q10, with no other text.'
+            : prompt;
+          const out = await runChain(ask, [{ text: ask }], false, requestedModel, false);
+          if (!out.text) return { questions: [] as any[], failed: out };
+          // The Q/A/T block form is what the model is asked for, because small models break JSON on
+          // sheet material full of symbols and quotes. A model that answers in JSON anyway is still read.
+          const fromBlocks: any[] = [];
+          const blockRe = /Q\s*(\d+)\s*:\s*([\s\S]*?)(?=\n\s*A\s*\d+\s*:)/g;
+          let bm: RegExpExecArray | null;
+          while ((bm = blockRe.exec(out.text))) {
+            const question = String(bm[2] || '').trim();
+            const rest = out.text.slice(blockRe.lastIndex);
+            const am = rest.match(/A\s*\d+\s*:\s*([\s\S]*?)(?=\n\s*(?:T\s*\d+\s*:|Q\s*\d+\s*:)|$)/);
+            const tm = rest.match(/T\s*\d+\s*:\s*([^\n]*)/);
+            const answer = String(am?.[1] || '').trim();
+            if (!question || !answer) continue;
+            fromBlocks.push({
+              n: fromBlocks.length + 1,
+              question: question.slice(0, 1200),
+              answer: answer.slice(0, 1200),
+              topic: String(tm?.[1] || 'General').trim().slice(0, 60) || 'General',
+            });
+            if (fromBlocks.length >= 10) break;
+          }
+          let qs = fromBlocks;
+          if (qs.length < 3) {
+            let pa: any = null;
+            try {
+              pa = parseJsonBlock(out.text);
+            } catch (_e) {
+              pa = null;
+            }
+            qs = (Array.isArray(pa?.questions) ? pa.questions : [])
+              .slice(0, 10)
+              .map((q: any, i: number) => ({
+                n: i + 1,
+                question: String(q?.question || '').slice(0, 1200),
+                answer: String(q?.answer || '').slice(0, 1200),
+                topic: String(q?.topic || 'General').slice(0, 60),
+              }))
+              .filter((q: any) => q.question && q.answer);
+          }
+          return { questions: qs, failed: null as any };
+        };
+        let paper = await writePaper(false);
+        if (paper.failed && !paper.questions.length) {
+          // The first lane could not answer at all; a second ask lets the chain fall through.
+          paper = await writePaper(false);
+          if (paper.failed && !paper.questions.length) return chainError(paper.failed.attempts, paper.failed.configured);
+        }
+        if (paper.questions.length < 10) {
+          const retry = await writePaper(true);
+          if (retry.questions.length > paper.questions.length) paper = retry;
+        }
+        const questions = paper.questions;
+        if (questions.length < 3) {
+          return jsonResponse(
+            { error: 'The exam could not be written from this course sheets. Try again in a moment.', code: 'exam_no_questions' },
+            502,
+          );
+        }
+        const created = asArray(
+          await rpcAs('exam_create', { p_user: examUser.id, p_course: courseId, p_questions: questions, p_minutes: 30 }, true),
+        )[0];
+        return jsonResponse({
+          attemptId: created?.attempt_id,
+          courseId,
+          expiresAt: created?.expires_at,
+          questions: questions.map((q: any) => ({ n: q.n, question: q.question })),
+        });
+      }
+
+      const attemptId = String(body.attemptId || '').trim();
+      if (!attemptId) return jsonResponse({ error: 'No exam to grade.', code: 'no_exam' }, 400);
+      const row = asArray(await rpcAs('exam_for_grading', { p_id: attemptId, p_user: examUser.id }, true))[0];
+      if (!row) return jsonResponse({ error: 'That exam is not ready to grade.', code: 'no_exam' }, 404);
+      const qs = Array.isArray(row.questions) ? row.questions : [];
+      const ans = (Array.isArray(row.answers) ? row.answers : []).map((a: any, i: number) =>
+        typeof a === 'string' ? { n: i + 1, answer: a } : a,
+      );
+      const answerFor = (n: number) =>
+        String(ans.find((a: any) => Number(a?.n) === n)?.answer ?? '').slice(0, 2000);
+      const paper = qs
+        .map(
+          (q: any) =>
+            `Q${q.n}. ${q.question}\nReference answer: ${q.answer}\nTopic: ${q.topic}\nStudent answer: ${
+              answerFor(Number(q.n)) || '(left blank)'
+            }`,
+        )
+        .join('\n\n');
+      const gradePrompt = `You are grading a student's practice exam in mathematics. Be fair and exact.
+
+${paper}
+
+For each question decide whether the student's final answer is correct. Accept any mathematically equivalent form (a fraction and its decimal, a factored and an expanded expression, a different but valid method). A blank answer is wrong. If the student shows no working but the final answer is right, mark it correct.
+
+Write feedback in at most two short sentences, addressed to the student, saying what was right or what went wrong. Keep the topic exactly as it was given for that question.
+
+Return ONLY valid JSON:
+{"results":[{"n":1,"correct":true,"feedback":"...","topic":"Linear systems"}]}`;
+      const readGrade = async (ask: string) => {
+        const out = await runChain(ask, [{ text: ask }], false, requestedModel, false);
+        if (!out.text) return { byN: new Map<number, any>(), failed: out };
+        let gp: any = null;
+        try {
+          gp = parseJsonBlock(out.text);
+        } catch (_e) {
+          gp = null;
+        }
+        const map = new Map<number, any>();
+        for (const r of Array.isArray(gp?.results) ? gp.results : []) {
+          const n = Number(r?.n);
+          if (Number.isFinite(n)) map.set(n, r);
+        }
+        return { byN: map, failed: null as any };
+      };
+      let gradeRead = await readGrade(gradePrompt);
+      if (gradeRead.byN.size === 0) {
+        if (gradeRead.failed && !gradeRead.failed.text) return chainError(gradeRead.failed.attempts, gradeRead.failed.configured);
+        gradeRead = await readGrade(gradePrompt + '\n\nReturn ONLY the JSON object, no other text.');
+      }
+      // A grade with nothing in it is never saved: the attempt stays submitted so the student can
+      // ask again without losing the exam.
+      if (gradeRead.byN.size === 0) {
+        return jsonResponse(
+          { error: 'Your answers are saved, but the grading did not come back. Try submitting again.', code: 'grade_failed' },
+          502,
+        );
+      }
+      const byN = gradeRead.byN;
+      const results = qs.map((q: any) => {
+        const got = byN.get(Number(q.n));
+        return {
+          n: Number(q.n),
+          correct: Boolean(got?.correct),
+          feedback: String(got?.feedback || '').slice(0, 400),
+          topic: String(q.topic || got?.topic || 'General').slice(0, 60),
+        };
+      });
+      const score = results.filter((r) => r.correct).length;
+      await rpcAs(
+        'exam_save_grade',
+        { p_id: attemptId, p_user: examUser.id, p_results: results, p_score: score },
+        true,
+      );
+      return jsonResponse({ score, total: results.length, results });
     }
 
     // 2a. The app asks for the current allowance before starting a multi-problem document.
