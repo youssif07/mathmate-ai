@@ -242,7 +242,12 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   };
 
   const label = (t: Thread) => t.other_name || t.other_email || (ar ? 'بدون اسم' : 'No name');
-  const roleTag = (r: string) => (r === 'admin' ? (ar ? 'إدارة' : 'Admin') : r === 'professor' ? (ar ? 'دكتور' : 'Professor') : (ar ? 'طالب' : 'Student'));
+  const roleTag = (r: string) =>
+    r === 'owner' || r === 'admin'
+      ? ar ? 'إدارة' : 'Admin'
+      : r === 'professor'
+        ? ar ? 'دكتور' : 'Professor'
+        : ar ? 'طالب' : 'Student';
   const professors = people.filter((p) => p.role === 'professor');
   const others = people.filter((p) => p.role !== 'professor');
 
