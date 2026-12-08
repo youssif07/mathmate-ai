@@ -568,6 +568,17 @@ const recordSolve = async (user: { id: string }, used: number) => {
   } catch (_e) {
     // the solve is already answered; a missed decrement is corrected on the next rollover read
   }
+  // Daily streak: one solve on a UTC day keeps it alive, a skipped day starts it again at 1.
+  // The arithmetic lives in the database so two tabs cannot both extend the same day.
+  try {
+    await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/bump_streak', {
+      method: 'POST',
+      headers: serverHeaders(),
+      body: JSON.stringify({ p_user_id: user.id }),
+    }, 5000);
+  } catch (_e) {
+    // a streak is a nicety; a missed bump corrects itself on the next solve
+  }
 };
 
 // ---- Provider lanes ------------------------------------------------------------------
@@ -1549,7 +1560,26 @@ Every formula goes in its own "math" field, never inside "text". One formula per
       } catch (_e) {
         // the panel still shows the live remaining count without the tier list
       }
+      // The streak travels with the allowance so the home page can show it without a second call.
+      let streak = 0;
+      let todayDone = false;
+      try {
+        const sRes = await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + usageUser.id + '&select=streak_count,streak_last_day',
+          { headers: serverHeaders() },
+          4000,
+        );
+        if (sRes.ok) {
+          const rows = (await sRes.json()) as { streak_count: number | null; streak_last_day: string | null }[];
+          streak = Number(rows[0]?.streak_count || 0);
+          todayDone = rows[0]?.streak_last_day === new Date().toISOString().slice(0, 10);
+        }
+      } catch (_e) {
+        // the panel simply shows no streak
+      }
       return jsonResponse({
+        streak,
+        todayDone,
         tier: u.tier,
         role: u.role,
         used: u.used,

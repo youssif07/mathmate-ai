@@ -592,6 +592,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     role?: string;
     balance?: number;
     referralCode?: string;
+    streak?: number;
+    todayDone?: boolean;
     tiers?: { name: string; label: string; daily_limit: number }[];
   } | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
@@ -968,6 +970,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
             role: u.role,
             balance: typeof u.balance === 'number' ? u.balance : undefined,
             referralCode: typeof u.referralCode === 'string' ? u.referralCode : undefined,
+            streak: typeof u.streak === 'number' ? u.streak : undefined,
+            todayDone: u.todayDone === true,
             tiers: Array.isArray(u.tiers) ? u.tiers : undefined,
           });
         }
@@ -1479,6 +1483,33 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               >
                 {lang === 'ar' ? 'ابدأ حل مسألة الآن' : 'Open AI Math Solver'}
               </button>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-4">
+              <div className="text-3xl" aria-hidden="true">🔥</div>
+              <div className="min-w-0">
+                <p className="text-xs text-slate-500 uppercase font-semibold">
+                  {lang === 'ar' ? 'السلسلة اليومية' : 'Daily streak'}
+                </p>
+                <p className="text-2xl font-bold mt-0.5">
+                  {(allowance?.streak || 0) > 0
+                    ? lang === 'ar'
+                      ? `${allowance?.streak} يوم متواصل`
+                      : `${allowance?.streak} day${allowance?.streak === 1 ? '' : 's'} in a row`
+                    : lang === 'ar'
+                      ? 'ابدأ سلسلتك النهاردة'
+                      : 'Start your streak today'}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  {allowance?.todayDone
+                    ? lang === 'ar'
+                      ? 'حليت النهاردة. ارجع بكرة تكمل السلسلة.'
+                      : 'You solved today. Come back tomorrow to keep it going.'
+                    : lang === 'ar'
+                      ? 'احمل مسألة واحدة النهاردة عشان السلسلة تكمل.'
+                      : 'Solve one problem today to keep it going.'}
+                </p>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
