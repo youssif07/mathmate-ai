@@ -57,6 +57,20 @@ const insertDocument = async (url: string, row: Record<string, unknown>) => {
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
+// One explicit order, in one place: owner > admin > professor > student. Each gated surface names
+// the minimum rank it needs, so a new role or a new admin surface is a line in this map rather than
+// another special case buried in a handler.
+const ROLE_RANK: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
+const MODE_MIN_RANK: Record<string, number> = {
+  upstream_status: 4,
+  model_status: 4,
+  admin_reset_password: 3,
+  index_document: 2,
+};
+const rankOf = (role: string) => ROLE_RANK[String(role || '').toLowerCase()] ?? 0;
+const rankRefusal = (mode: string, role: string) =>
+  jsonResponse({ error: 'Not allowed for your role.', code: 'forbidden', mode, role: role || 'student' }, 403);
+
 const jsonResponse = (payload: unknown, status = 200) =>
   new Response(JSON.stringify(payload), {
     status,
@@ -94,10 +108,46 @@ const normalizeMathDelimiters = (value: any): any => {
   return value;
 };
 
+// A delivered answer must be complete, unrefused and verified before it reaches the student.
+// Anything that fails here is rejected and the chain moves to the next provider automatically.
+const REFUSAL_RE =
+  /\b(i can(?:no|')?t|i cannot|i'm unable|i am unable|unable to (?:solve|answer|provide)|as an ai|sorry, but i)\b/i;
+const verifyAnswer = (raw: string, jsonMode: boolean): { ok: boolean; reason: string; parsed?: any } => {
+  const text = String(raw || '').trim();
+  if (!text) return { ok: false, reason: 'empty answer' };
+  if (text.length < 80) return { ok: false, reason: 'answer too short to be a full solution' };
+  if (REFUSAL_RE.test(text.slice(0, 800))) return { ok: false, reason: 'the model refused instead of solving' };
+  const dollars = (text.match(/\$/g) || []).length;
+  if (dollars % 2 !== 0) return { ok: false, reason: 'answer was cut off mid-formula' };
+  if (!jsonMode) return { ok: true, reason: '' };
+
+  let parsed: any = null;
+  try {
+    parsed = parseJsonBlock(text);
+  } catch (_e) {
+    return { ok: false, reason: 'answer was cut off or not valid JSON' };
+  }
+  if (!parsed || typeof parsed !== 'object') return { ok: false, reason: 'answer was not a solution object' };
+  const finalAnswer = typeof parsed.finalAnswer === 'string' ? parsed.finalAnswer.trim() : '';
+  if (finalAnswer.length < 2) return { ok: false, reason: 'no final answer' };
+  if (/^(n\/?a|unknown|none|\?+|-+)$/i.test(finalAnswer)) return { ok: false, reason: 'final answer was empty' };
+  const steps = Array.isArray(parsed.stepByStep)
+    ? parsed.stepByStep.filter((s: any) => typeof s === 'string' && s.trim().length > 0)
+    : [];
+  if (steps.length < 3) return { ok: false, reason: 'not enough worked steps' };
+  const worked = steps.join(' ') + ' ' + String(parsed.additionalExplanation || '') + ' ' + finalAnswer;
+  if (!/(verif|substitut|check(?:ing)? (?:by|against|the result))/i.test(worked)) {
+    return { ok: false, reason: 'no verification step in the answer' };
+  }
+  return { ok: true, reason: '', parsed };
+};
+
 const PROVIDER_TIMEOUT_MS = 45000;
 // Hard ceiling for the whole chain: no single dead provider can eat the visitor's whole wait.
-const CHAIN_BUDGET_MS = 60000;
+const CHAIN_BUDGET_MS = 80000;
 const MIN_ATTEMPT_MS = 6000;
+// The Horde is the overflow path and is slow by nature; it always gets at least this long.
+const LAST_PROVIDER_MIN_MS = 30000;
 
 const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs = PROVIDER_TIMEOUT_MS) => {
   const controller = new AbortController();
@@ -168,20 +218,420 @@ const callOpenAiChat = async (opts: {
   return content;
 };
 
+// Cohere v2 has its own chat schema (messages with role/content, and the reply arrives as a list
+// of content blocks), so it cannot share the OpenAI client.
+const callCohere = async (opts: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  prompt: string;
+  maxTokens: number;
+  timeoutMs?: number;
+}) => {
+  const url = `${opts.baseUrl.replace(/\/$/, '')}/chat`;
+  const res = await fetchWithTimeout(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${opts.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: opts.model,
+      messages: [{ role: 'user', content: opts.prompt }],
+      max_tokens: opts.maxTokens,
+    }),
+  }, opts.timeoutMs ?? PROVIDER_TIMEOUT_MS);
+  const data: any = await res.json().catch(() => null);
+  if (!res.ok || data?.error) {
+    throw new Error(data?.error?.message || data?.message || `Request failed (${res.status}).`);
+  }
+  if (data?.finish_reason === 'MAX_TOKENS') {
+    throw new Error('The answer was cut short before it finished (the model reached its length limit). Try again, or pick another model.');
+  }
+  const content = Array.isArray(data?.message?.content)
+    ? data.message.content.map((b: any) => (typeof b === 'string' ? b : b?.text || '')).join('')
+    : '';
+  if (!content.trim()) throw new Error(`${opts.model} returned an empty answer.`);
+  return content;
+};
+
 // Provider layer. Every entry is switched on by the presence of its key env var, so adding a key
 // turns it on without a code change. Base URLs can be overridden with <ID>_BASE_URL.
 type ProviderSpec = {
   id: string;
   label: string;
-  kind: 'openai' | 'gemini';
+  kind: 'openai' | 'gemini' | 'cohere';
+  resetPeriod?: 'day' | 'month';
   baseUrl: string;
   apiKey: string;
   model: string;
   maxTokens: number;
+  timeoutMs?: number;
 };
 
-const buildProviderChain = (preferredId: string, preferredModel: string, imageOnly: boolean): ProviderSpec[] => {
+const COOLDOWN_URL = (Deno.env.get('SUPABASE_URL') || 'https://fdgdpntrusmownweofpo.supabase.co') + '/rest/v1/provider_cooldowns';
+// Any server key the project exposes, resolved the same way the document writer resolves it.
+const serverKey = () => candidateServerKeys()[0]?.key || '';
+
+// A provider that hit its quota is remembered in the database so a fresh instance does not retry it.
+const loadCooldowns = async (): Promise<Record<string, number>> => {
+  const key = serverKey();
+  if (!key) return {};
+  try {
+    const res = await fetchWithTimeout(COOLDOWN_URL + '?select=provider,model,until', {
+      headers: { apikey: key, Authorization: 'Bearer ' + key },
+    }, 5000);
+    if (!res.ok) return {};
+    const rows = (await res.json()) as { provider: string; model: string; until: string }[];
+    const out: Record<string, number> = {};
+    for (const r of rows) out[r.provider + ':' + r.model] = Date.parse(r.until) || 0;
+    return out;
+  } catch (_e) {
+    return {};
+  }
+};
+
+// Gemini free quotas reset at midnight Pacific; 07:00 UTC is never later than the real reset.
+// Pacific midnight, DST-aware: a fixed 07:00 UTC is only right while Pacific is on summer time,
+// and parking a model an hour past its real reset throws away capacity.
+const pacificOffsetMinutes = (utcMs: number) => {
+  const part = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'shortOffset' })
+    .formatToParts(new Date(utcMs))
+    .find((p) => p.type === 'timeZoneName')?.value || 'GMT-8';
+  const m = /GMT([+-])(\d{1,2})(?::(\d{2}))?/.exec(part);
+  if (!m) return -480;
+  const sign = m[1] === '-' ? -1 : 1;
+  return sign * (Number(m[2]) * 60 + Number(m[3] || 0));
+};
+
+const msUntilGeminiReset = () => {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  })
+    .formatToParts(now)
+    .reduce((acc, p) => ({ ...acc, [p.type]: p.value }), {} as Record<string, string>);
+  const y = Number(parts.year);
+  const mo = Number(parts.month);
+  const d = Number(parts.day);
+  let midnightUtc = Date.UTC(y, mo - 1, d + 1, 0, 0, 0);
+  midnightUtc -= pacificOffsetMinutes(midnightUtc) * 60000;
+  if (midnightUtc <= now.getTime()) {
+    midnightUtc = Date.UTC(y, mo - 1, d + 2, 0, 0, 0);
+    midnightUtc -= pacificOffsetMinutes(midnightUtc) * 60000;
+  }
+  return midnightUtc - now.getTime() + 60000;
+};
+
+const msUntilUtcMidnight = () => {
+  const now = new Date();
+  const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0));
+  return t.getTime() - now.getTime() + 60000;
+};
+
+// A monthly allowance cannot be refreshed at midnight, so those lanes park until the first of the
+// next month instead of being retried (and re-failing) every day.
+const msUntilMonthlyReset = () => {
+  const now = new Date();
+  const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 5, 0));
+  return t.getTime() - now.getTime();
+};
+
+const markCooldown = async (spec: ProviderSpec, message: string) => {
+  const key = serverKey();
+  if (!key) return;
+  const isQuota = /quota|rate limit|429|free-models-per-day|exceeded/i.test(message);
+  // A "high demand" 503 clears in seconds, so it parks a model only briefly; real quota lasts until reset.
+  const isBusy = /high demand|503|temporarily|unavailable/i.test(message);
+  // Gemini's free quotas reset at midnight Pacific; OpenRouter's free-model counter resets at midnight UTC.
+  const reset =
+    spec.kind === 'gemini'
+      ? msUntilGeminiReset()
+      : spec.resetPeriod === 'month'
+        ? msUntilMonthlyReset()
+        : msUntilUtcMidnight();
+  // A "high demand" 503 is per request, not per window: retrying the same model seconds later can work,
+  // so it is not parked at all. Only real quota exhaustion and hard errors are remembered.
+  // A model with no live worker right now is a temporary gap, not a reason to park it.
+  if (/no worker|no_eligible_worker/i.test(message)) return;
+  if (isBusy && !isQuota) return;
+  const ms = isQuota ? reset : 10 * 60 * 1000;
+  try {
+    await fetchWithTimeout(COOLDOWN_URL + '?on_conflict=provider,model', {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: 'Bearer ' + key,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify({
+        provider: spec.id,
+        model: spec.model,
+        until: new Date(Date.now() + ms).toISOString(),
+        reason: message.slice(0, 300),
+      }),
+    }, 5000);
+  } catch (_e) {
+    // cooldowns are best effort: never fail a solve because the store was slow
+  }
+};
+
+
+// ---- Access control: a signed-in user, with a daily allowance from the tiers table ----
+const SUPABASE_URL_ENV = Deno.env.get('SUPABASE_URL') || 'https://fdgdpntrusmownweofpo.supabase.co';
+const AUTH_URL = (Deno.env.get('SUPABASE_URL') || 'https://fdgdpntrusmownweofpo.supabase.co') + '/auth/v1';
+const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') || '';
+
+const serverHeaders = () => {
+  const key = serverKey();
+  return { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' };
+};
+
+// The platform lets a request through with the publishable key alone, so the user is checked here.
+const authUser = async (token: string): Promise<{ id: string; email: string; confirmed: boolean } | null> => {
+  if (!token || !ANON_KEY) return null;
+  try {
+    const res = await fetchWithTimeout(AUTH_URL + '/user', {
+      headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token },
+    }, 5000);
+    if (!res.ok) return null;
+    const u = await res.json();
+    return u && u.id
+      ? { id: u.id, email: (u.email || '').toLowerCase(), confirmed: Boolean(u.email_confirmed_at || u.confirmed_at) }
+      : null;
+  } catch (_e) {
+    return null;
+  }
+};
+
+const ADMIN_EMAILS = (Deno.env.get('ADMIN_EMAILS') || '')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
+
+// Tier is data: the domain list lives in university_domains, the numbers in tiers.
+const tierForEmail = async (email: string) => {
+  if (ADMIN_EMAILS.includes(email)) return 'admin';
+  const domain = email.split('@')[1] || '';
+  if (!domain) return 'free';
+  try {
+    const res = await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/university_domains?select=domain', { headers: serverHeaders() }, 4000);
+    if (res.ok) {
+      const rows = (await res.json()) as { domain: string }[];
+      const hit = rows.some((r) => {
+        const d = r.domain.toLowerCase();
+        return domain === d || domain.endsWith('.' + d);
+      });
+      if (hit) return 'university';
+    }
+  } catch (_e) {
+    // fall through to the free tier
+  }
+  return 'free';
+};
+
+const ensureProfile = async (user: { id: string; email: string }) => {
+  try {
+    await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/profiles?on_conflict=user_id', {
+      method: 'POST',
+      headers: { ...serverHeaders(), Prefer: 'resolution=ignore-duplicates,return=representation' },
+      body: JSON.stringify({ user_id: user.id, email: user.email, tier: await tierForEmail(user.email) }),
+    }, 5000);
+  } catch (_e) {
+    // a missing profile row is repaired on the next request
+  }
+  try {
+    const res = await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + user.id + '&select=tier,role,daily_limit_override,bonus_solves,solve_balance,balance_date,referral_code', { headers: serverHeaders() }, 4000);
+    if (res.ok) {
+      const rows = (await res.json()) as { tier: string; role: string; daily_limit_override: number | null; bonus_solves: number | null; solve_balance: number | null; balance_date: string | null; referral_code: string | null }[];
+      if (rows[0]?.tier) {
+        return {
+          tier: rows[0].tier,
+          role: rows[0].role || 'student',
+          override: typeof rows[0].daily_limit_override === 'number' ? rows[0].daily_limit_override : null,
+          // Promo problems ride on top of whatever limit applies, and are spent only once the
+          // normal daily allowance is used up, so they carry across the 24 hour window.
+          bonus: typeof rows[0].bonus_solves === 'number' ? rows[0].bonus_solves : 0,
+          balance: typeof rows[0].solve_balance === 'number' ? rows[0].solve_balance : null,
+          balanceDate: rows[0].balance_date || null,
+          referralCode: rows[0].referral_code || '',
+        };
+      }
+    }
+  } catch (_e) {
+    // fall through
+  }
+  return { tier: 'free', role: 'student', override: null, bonus: 0, balance: null, balanceDate: null, referralCode: '' };
+};
+
+const WINDOW_MS = 24 * 60 * 60 * 1000;
+
+// The 24 hour window is a date comparison on the stored window_start, not a scheduled job.
+const checkUsage = async (user: { id: string; email: string }) => {
+  const profile = await ensureProfile(user);
+  const tier = profile.tier;
+  const override = profile.override ?? null;
+  // A professor or the owner is not rationed like a student, unless an admin set a limit on them.
+  if (override === null && (profile.role === 'professor' || profile.role === 'admin')) {
+    return { allowed: true, tier, limit: -1, used: 0, resetsAt: '', role: profile.role, referralCode: profile.referralCode };
+  }
+  let limit = 5;
+  try {
+    const res = await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/tiers?name=eq.' + encodeURIComponent(tier) + '&select=daily_limit', { headers: serverHeaders() }, 4000);
+    if (res.ok) {
+      const rows = (await res.json()) as { daily_limit: number }[];
+      if (typeof rows[0]?.daily_limit === 'number') limit = rows[0].daily_limit;
+    }
+  } catch (_e) {
+    // keep the free default
+  }
+  // The per-user override is the limit; only the usage counter resets every 24 hours.
+  if (override !== null) limit = override;
+  const bonus = typeof (profile as any).bonus === 'number' ? (profile as any).bonus : 0;
+  if (limit < 0) return { allowed: true, tier, limit, used: 0, resetsAt: '', role: profile.role, referralCode: profile.referralCode };
+  // Promo problems are added on top, with no ceiling: a code that adds a million adds a million.
+  if (bonus > 0) limit = limit + bonus;
+
+  // The allowance is a running balance, not a counter that resets: whatever is left carries over
+  // and each new day adds the tier's daily amount on top of it. The rollover is applied lazily on
+  // the next read, so there is no scheduled job to miss.
+  const today = new Date().toISOString().slice(0, 10);
+  let balance = typeof profile.balance === 'number' ? profile.balance : null;
+  let balanceDate = profile.balanceDate || null;
+  let foldedBonus = 0;
+  if (balance === null) {
+    // First read under the balance model: seed it from the old daily counter so nothing is lost.
+    let usedToday = 0;
+    try {
+      const res = await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/usage_windows?user_id=eq.' + user.id + '&select=window_start,solves', { headers: serverHeaders() }, 4000);
+      if (res.ok) {
+        const rows = (await res.json()) as { window_start: string; solves: number }[];
+        if (rows[0] && Date.now() - (Date.parse(rows[0].window_start) || 0) < WINDOW_MS) usedToday = rows[0].solves || 0;
+      }
+    } catch (_e) {
+      // a missing row means nothing was used today
+    }
+    balance = Math.max(0, limit + bonus - usedToday);
+    balanceDate = today;
+  } else if (balanceDate !== today) {
+    const days = Math.max(0, Math.round((Date.parse(today) - Date.parse(balanceDate || today)) / 86400000));
+    balance = balance + limit * days;
+    balanceDate = today;
+  }
+  // A promo credit is a one-time addition to the balance, folded in once and then cleared, so it
+  // is never handed out again on the next day's rollover.
+  if (bonus > 0) {
+    balance = balance + bonus;
+    foldedBonus = bonus;
+  }
+  if (profile.balance !== balance || profile.balanceDate !== balanceDate || foldedBonus > 0) {
+    await saveBalance(user.id, balance, balanceDate, foldedBonus > 0);
+  }
+  return { allowed: balance > 0, tier, limit: balance, used: 0, balance, resetsAt: '00:00 UTC', role: profile.role, referralCode: profile.referralCode };
+};
+
+const saveBalance = async (userId: string, balance: number, date: string, clearBonus: boolean) => {
+  try {
+    const patch: Record<string, unknown> = { solve_balance: balance, balance_date: date };
+    if (clearBonus) patch.bonus_solves = 0;
+    await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + userId, {
+      method: 'PATCH',
+      headers: { ...serverHeaders(), Prefer: 'return=minimal' },
+      body: JSON.stringify(patch),
+    }, 4000);
+  } catch (_e) {
+    // the next read recomputes the same balance from the stored values
+  }
+};
+
+const recordSolve = async (user: { id: string }, used: number) => {
+  try {
+    await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/usage_windows?on_conflict=user_id', {
+      method: 'POST',
+      headers: { ...serverHeaders(), Prefer: 'resolution=merge-duplicates' },
+      body: JSON.stringify({ user_id: user.id, window_start: new Date().toISOString(), solves: used + 1, updated_at: new Date().toISOString() }),
+    }, 5000);
+  } catch (_e) {
+    // counting is best effort; the next request re-reads the stored number
+  }
+  // Spend one from the running balance. Done in the database so two tabs cannot both spend the
+  // same last solve from a stale copy held in the function.
+  try {
+    await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/decrement_solve_balance', {
+      method: 'POST',
+      headers: serverHeaders(),
+      body: JSON.stringify({ p_user_id: user.id }),
+    }, 5000);
+  } catch (_e) {
+    // the solve is already answered; a missed decrement is corrected on the next rollover read
+  }
+};
+
+// ---- Provider lanes ------------------------------------------------------------------
+// The chain is data: one row per lane in provider_lanes. Adding a provider is a row plus a
+// secret, never a code change. The hardcoded list below survives only as a fallback for the
+// case where the table is missing or empty.
+type LaneRow = {
+  id: string;
+  provider: string;
+  label: string;
+  kind: 'openai' | 'gemini';
+  base_url: string;
+  model: string;
+  api_key_env: string;
+  key_default: string | null;
+  reset_period: string | null;
+  max_tokens: number;
+  timeout_ms: number | null;
+  position: number;
+  enabled: boolean;
+  daily_limit: number | null;
+  notes: string | null;
+};
+
+const loadLanes = async (): Promise<LaneRow[]> => {
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/provider_lanes?select=id,provider,label,kind,base_url,model,api_key_env,key_default,reset_period,max_tokens,timeout_ms,position,enabled,daily_limit,notes&order=position.asc',
+      { headers: serverHeaders() },
+      5000,
+    );
+    if (!res.ok) return [];
+    const rows = await res.json();
+    return Array.isArray(rows) ? (rows as LaneRow[]) : [];
+  } catch (_e) {
+    return [];
+  }
+};
+
+const buildProviderChain = async (preferredId: string, preferredModel: string, imageOnly: boolean): Promise<ProviderSpec[]> => {
   const env = (k: string) => Deno.env.get(k) || '';
+  const lanes = await loadLanes();
+  // Some lanes are open by design (AI Horde accepts an anonymous token), so a lane can
+  // carry a default key instead of requiring a secret.
+  const laneKey = (l: LaneRow) => env(l.api_key_env) || l.key_default || '';
+  if (lanes.length) {
+    const configured = lanes
+      .filter((l) => l.enabled && laneKey(l))
+      .map((l): ProviderSpec => ({
+        id: l.provider,
+        label: l.label,
+        kind: l.kind === 'gemini' ? 'gemini' : l.kind === 'cohere' ? 'cohere' : 'openai',
+        resetPeriod: l.reset_period === 'month' ? 'month' : 'day',
+        baseUrl: l.base_url.replace('{account_id}', env('CLOUDFLARE_ACCOUNT_ID')),
+        apiKey: laneKey(l),
+        model: l.model,
+        maxTokens: l.max_tokens,
+        timeoutMs: l.timeout_ms ?? undefined,
+      }));
+    // The Horde is the slowest and least private, so it only ever answers last.
+    const orderedLanes = [...configured.filter((s) => s.id !== 'aihorde'), ...configured.filter((s) => s.id === 'aihorde')];
+    const usableLanes = imageOnly ? orderedLanes.filter((s) => s.kind === 'gemini') : orderedLanes;
+    const preferredLane = usableLanes.find((p) => p.id === preferredId);
+    if (!preferredLane) return usableLanes;
+    return [{ ...preferredLane, model: preferredModel || preferredLane.model }, ...usableLanes.filter((p) => p !== preferredLane)];
+  }
   const accountId = env('CLOUDFLARE_ACCOUNT_ID');
   const all: ProviderSpec[] = [
     {
@@ -231,21 +681,545 @@ const buildProviderChain = (preferredId: string, preferredModel: string, imageOn
       maxTokens: Number(env('CLOUDFLARE_MAX_TOKENS') || 4000),
     },
     {
-      id: 'gemini',
-      label: 'Gemini',
-      kind: 'gemini',
-      baseUrl: 'https://generativelanguage.googleapis.com',
-      apiKey: env('GEMINI_API_KEY'),
-      model: env('GEMINI_MODEL') || 'gemini-3.5-flash',
-      maxTokens: 4096,
+      id: 'aihorde',
+      label: 'AI Horde',
+      kind: 'openai',
+      baseUrl: env('AIHORDE_BASE_URL') || 'https://oai.aihorde.net/v1',
+      // The Horde accepts the anonymous token 0000000000; no account exists behind it.
+      apiKey: env('AIHORDE_KEY') || '0000000000',
+      model: env('AIHORDE_MODEL') || 'Qwen/Qwen4-35B-A3B',
+      maxTokens: Number(env('AIHORDE_MAX_TOKENS') || 3000),
     },
+    {
+      // A second anonymous Horde model: when the first has no live worker, this one often does.
+      id: 'aihorde',
+      label: 'AI Horde (backup model)',
+      kind: 'openai',
+      baseUrl: env('AIHORDE_BASE_URL') || 'https://oai.aihorde.net/v1',
+      apiKey: env('AIHORDE_KEY') || '0000000000',
+      model: env('AIHORDE_MODEL_2') || 'Qwen/Qwen3.8-Flash-Next',
+      maxTokens: Number(env('AIHORDE_MAX_TOKENS') || 3000),
+    },
+    ...(env('GEMINI_API_KEY')
+      ? (env('GEMINI_MODELS') ||
+          env('GEMINI_MODEL') ||
+          'gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.6-flash,gemini-3.7-flash,gemini-3.8-flash')
+          .split(',')
+          .map((m) => m.trim())
+          .filter(Boolean)
+          .map((m): ProviderSpec => ({
+            id: 'gemini',
+            label: `Gemini (${m})`,
+            kind: 'gemini',
+            baseUrl: 'https://generativelanguage.googleapis.com',
+            apiKey: env('GEMINI_API_KEY'),
+            model: m,
+            maxTokens: 4096,
+          }))
+      : []),
+    ...(env('FREELLMAPI_BASE_URL') && env('FREELLMAPI_API_KEY')
+      ? [
+          {
+            id: 'freellmapi',
+            label: 'FreeLLMAPI router',
+            kind: 'openai' as const,
+            baseUrl: env('FREELLMAPI_BASE_URL'),
+            apiKey: env('FREELLMAPI_API_KEY'),
+            model: env('FREELLMAPI_MODEL') || 'auto',
+            maxTokens: Number(env('FREELLMAPI_MAX_TOKENS') || 3000),
+            timeoutMs: 35000,
+          },
+        ]
+      : []),
   ].filter((p) => Boolean(p.apiKey) && Boolean(p.baseUrl));
 
-  const usable = imageOnly ? all.filter((p) => p.kind === 'gemini') : all;
+  // The Horde is the slowest and the least private, so it only ever answers after everything else failed.
+  const ordered = [...all.filter((p) => p.id !== 'aihorde'), ...all.filter((p) => p.id === 'aihorde')];
+  const usable = imageOnly ? ordered.filter((p) => p.kind === 'gemini') : ordered;
   const preferred = usable.find((p) => p.id === preferredId);
   if (!preferred) return usable;
   const chosen: ProviderSpec = { ...preferred, model: preferredModel || preferred.model };
-  return [chosen, ...usable.filter((p) => p.id !== preferred.id)];
+  // Keep the rest of the pool, including the other Gemini models: each model has its own daily quota.
+  return [chosen, ...usable.filter((p) => p !== preferred)];
+};
+
+
+// ---- Live model status (admin panel) -------------------------------------------------
+// A probe is one tiny request, never a solve: the point is "does this model answer at all
+// right now", and it must not eat a student's allowance or a model's daily quota in bulk.
+type ProbeRow = {
+  provider: string;
+  label: string;
+  model: string;
+  status: 'ok' | 'fail' | 'unconfigured';
+  detail: string;
+  latencyMs: number | null;
+  checkedAt: string;
+  cached: boolean;
+};
+
+// Gemini counts requests per day (20 per model), so a probe there is expensive: check hourly.
+// OpenRouter free allows 50 a day; the rest are cheap.
+const PROBE_TTL_MS: Record<string, number> = {
+  gemini: 60 * 60 * 1000,
+  openrouter: 15 * 60 * 1000,
+  freellmapi: 10 * 60 * 1000,
+  aihorde: 15 * 60 * 1000,
+};
+
+const probeOne = async (spec: ProviderSpec): Promise<{ ok: boolean; detail: string; latencyMs: number }> => {
+  const started = Date.now();
+  try {
+    if (spec.kind === 'gemini') {
+      const res = await fetchWithTimeout(
+        `${spec.baseUrl}/v1beta/models/${spec.model}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': spec.apiKey },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: 'Reply with the single word OK.' }] }],
+            generationConfig: { maxOutputTokens: 1, temperature: 0 },
+          }),
+        },
+        12000,
+      );
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || data?.error) throw new Error(data?.error?.message || `Request failed (${res.status}).`);
+      return { ok: true, detail: 'answered', latencyMs: Date.now() - started };
+    }
+    if (spec.kind === 'cohere') {
+      const answer = await callCohere({
+        // A reasoning model thinks before it answers: measured 14-24s on command-a-reasoning,
+        // so a short probe timeout would report a healthy lane as broken.
+        timeoutMs: 26000,
+        baseUrl: spec.baseUrl,
+        apiKey: spec.apiKey,
+        model: spec.model,
+        prompt: 'Reply with the single word OK.',
+        // Reasoning models spend the first tokens thinking, so a small cap returns nothing usable.
+        maxTokens: 400,
+      });
+      return { ok: Boolean(answer.trim()), detail: `answered via ${spec.model}`, latencyMs: Date.now() - started };
+    }
+    // The Horde rejects fewer than 16 tokens; everyone else gets the smallest possible answer.
+    // Reasoning models spend tokens thinking before they answer, so a tiny cap comes back empty.
+    const maxTokens = spec.id === 'aihorde' ? 16 : 200;
+    const res = await fetchWithTimeout(
+      `${spec.baseUrl.replace(/\/$/, '')}/chat/completions`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${spec.apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: spec.model,
+          messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
+          max_tokens: maxTokens,
+        }),
+      },
+      14000,
+    );
+    const data: any = await res.json().catch(() => null);
+    if (!res.ok || data?.error) throw new Error(data?.error?.message || `Request failed (${res.status}).`);
+    return { ok: true, detail: data?.model ? `answered via ${data.model}` : 'answered', latencyMs: Date.now() - started };
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : String(err), latencyMs: Date.now() - started };
+  }
+};
+
+const modelStatus = async (force: boolean): Promise<ProbeRow[]> => {
+  const specs = await buildProviderChain('', '', false);
+  const lanes = await loadLanes();
+  const now = new Date();
+
+  // A parked model is real evidence of a failure, so it reads red without spending a probe.
+  let cooldowns: { provider: string; model: string; reason: string; until: string }[] = [];
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/provider_cooldowns?select=provider,model,reason,until&until=gt.' + now.toISOString(),
+      { headers: serverHeaders() },
+      5000,
+    );
+    if (res.ok) cooldowns = await res.json();
+  } catch (_e) {
+    // status still works without cooldown knowledge
+  }
+
+  let cache: { provider: string; model: string; ok: boolean; detail: string; latency_ms: number; checked_at: string }[] = [];
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/model_probe_cache?select=provider,model,ok,detail,latency_ms,checked_at',
+      { headers: serverHeaders() },
+      5000,
+    );
+    if (res.ok) cache = await res.json();
+  } catch (_e) {
+    // an empty cache just means every row gets probed
+  }
+
+  const rows: ProbeRow[] = await Promise.all(specs.map(async (spec): Promise<ProbeRow> => {
+    const cooling = cooldowns.find((c) => c.provider === spec.id && c.model === spec.model);
+    if (cooling) {
+      // A monthly lane parked for weeks reads as a spent monthly allowance with its reset date,
+      // not as a mysterious failure.
+      const untilMs = Date.parse(cooling.until);
+      const parkedLong = Number.isFinite(untilMs) && untilMs - now.getTime() > 48 * 60 * 60 * 1000;
+      const monthlyLane = lanes.some(
+        (l) => l.provider === spec.id && l.model === spec.model && l.reset_period === 'month',
+      );
+      return {
+        provider: spec.id,
+        label: spec.label,
+        model: spec.model,
+        status: 'fail',
+        detail:
+          monthlyLane && parkedLong
+            ? `monthly allowance used, back ${new Date(untilMs).toISOString().slice(0, 10)}`
+            : `${cooling.reason} (until ${cooling.until})`,
+        latencyMs: null,
+        checkedAt: now.toISOString(),
+        cached: false,
+      };
+    }
+    const hit = cache.find((c) => c.provider === spec.id && c.model === spec.model);
+    const ttl = PROBE_TTL_MS[spec.id] ?? 15 * 60 * 1000;
+    const age = hit ? now.getTime() - new Date(hit.checked_at).getTime() : Number.POSITIVE_INFINITY;
+    if (hit && !force && age < ttl) {
+      return {
+        provider: spec.id,
+        label: spec.label,
+        model: spec.model,
+        status: hit.ok ? 'ok' : 'fail',
+        detail: hit.detail,
+        latencyMs: hit.latency_ms,
+        checkedAt: hit.checked_at,
+        cached: true,
+      };
+    }
+    const probe = await probeOne(spec);
+    // The probe is a real request against that model's daily quota, so it must show up in the count.
+    await bumpProviderRequest(spec.id, spec.model);
+    const checkedAt = new Date().toISOString();
+    try {
+      await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/model_probe_cache?on_conflict=provider,model', {
+        method: 'POST',
+        headers: { ...serverHeaders(), Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify({
+          provider: spec.id,
+          model: spec.model,
+          ok: probe.ok,
+          detail: probe.detail.slice(0, 400),
+          latency_ms: probe.latencyMs,
+          checked_at: checkedAt,
+        }),
+      }, 5000);
+    } catch (_e) {
+      // the panel still shows the fresh result even if the cache write fails
+    }
+    return {
+      provider: spec.id,
+      label: spec.label,
+      model: spec.model,
+      status: probe.ok ? 'ok' : 'fail',
+      detail: probe.detail,
+      latencyMs: probe.latencyMs,
+      checkedAt,
+      cached: false,
+    };
+  }));
+
+  // Lanes that exist in the config but cannot be used: no key, or switched off on purpose.
+  const unconfigured: ProbeRow[] = lanes
+    .filter((l) => !specs.some((s) => s.label === l.label && s.model === l.model))
+    .map((l) => ({
+      provider: l.provider,
+      label: l.label,
+      model: l.model,
+      status: 'unconfigured' as const,
+      detail: l.enabled ? 'no API key set (' + l.api_key_env + ')' : 'lane switched off',
+      latencyMs: null,
+      checkedAt: now.toISOString(),
+      cached: false,
+    }));
+
+  return [...rows, ...unconfigured];
+};
+
+
+// ---- Upstream quota status (admin, read only) -----------------------------------------
+// What the free tiers have left today, so the reminder to start the router can be grounded in
+// a real state instead of a guess. Counts are the requests this app itself made, which is the
+// only traffic it can see.
+const QUOTA = { geminiPerModel: 20, openrouterPerDay: 50 };
+
+// Gemini's free quota resets at Pacific midnight; OpenRouter's at UTC midnight.
+const quotaDay = (provider: string) =>
+  provider === 'gemini'
+    ? new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date())
+    : new Date().toISOString().slice(0, 10);
+
+const bumpProviderRequest = async (provider: string, model: string) => {
+  try {
+    await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/bump_provider_request', {
+      method: 'POST',
+      headers: { ...serverHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_provider: provider, p_model: model }),
+    }, 1500);
+  } catch (_e) {
+    // a missed count only makes the remaining figure slightly optimistic
+  }
+};
+
+const upstreamStatus = async () => {
+  const now = new Date();
+  const pacific = quotaDay('gemini');
+  const utc = quotaDay('openrouter');
+
+  let counts: { provider: string; model: string; day: string; requests: number }[] = [];
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/provider_requests?select=provider,model,day,requests&day=in.(' + pacific + ',' + utc + ')',
+      { headers: serverHeaders() },
+      5000,
+    );
+    if (res.ok) counts = await res.json();
+  } catch (_e) {
+    // an empty count reads as "nothing spent", which is the honest answer when we cannot tell
+  }
+
+  let cooldowns: { provider: string; model: string; reason: string; until: string }[] = [];
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/provider_cooldowns?select=provider,model,reason,until&until=gt.' + now.toISOString(),
+      { headers: serverHeaders() },
+      5000,
+    );
+    if (res.ok) cooldowns = await res.json();
+  } catch (_e) {
+    // cooldowns are extra evidence, not required
+  }
+
+  // A failing probe is proof of the quota state even when the solver has not parked the model yet.
+  let probes: { provider: string; model: string; ok: boolean; detail: string }[] = [];
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/model_probe_cache?select=provider,model,ok,detail',
+      { headers: serverHeaders() },
+      5000,
+    );
+    if (res.ok) probes = await res.json();
+  } catch (_e) {
+    // the request counters alone still give a usable answer
+  }
+  const probeSaysOut = (provider: string, model: string) => {
+    const hit = probes.find((p) => p.provider === provider && p.model === model);
+    return Boolean(hit && !hit.ok && /quota|exceeded|rate limit|429/i.test(hit.detail));
+  };
+
+  const lanesForQuota = await loadLanes();
+  const geminiModels = lanesForQuota.filter((l) => l.provider === 'gemini' && l.enabled).map((l) => l.model);
+
+  // Capacity is measured lane by lane, not only for Google and OpenRouter. A lane with its own cap
+  // can still answer when those two are spent, so a warning that ignores them is simply wrong.
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10);
+  let monthRows: any[] = [];
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/provider_requests?select=provider,model,requests&day=gte.' + monthStart,
+      { headers: serverHeaders() },
+      5000,
+    );
+    if (res.ok) {
+      const rows: any = await res.json();
+      monthRows = Array.isArray(rows) ? rows : [];
+    }
+  } catch (_e) {
+    // without the month total, month-capped lanes are left out of the count rather than guessed
+  }
+  const usedTodayFor = (provider: string, model: string) => {
+    const hit = counts.find((c) => c.provider === provider && c.model === model);
+    return hit ? Number(hit.requests) || 0 : 0;
+  };
+  const usedMonthFor = (provider: string, model: string) =>
+    monthRows
+      .filter((r) => r.provider === provider && r.model === model)
+      .reduce((n, r) => n + (Number(r.requests) || 0), 0);
+  const capacityLanes = lanesForQuota
+    .filter((l) => l.enabled && typeof l.daily_limit === 'number' && Number(l.daily_limit) > 0)
+    .map((l) => {
+      const used = l.reset_period === 'month' ? usedMonthFor(l.provider, l.model) : usedTodayFor(l.provider, l.model);
+      return { label: String(l.label || l.id), remaining: Math.max(0, Number(l.daily_limit) - used) };
+    });
+  const capacityRemaining = capacityLanes.reduce((n, l) => n + l.remaining, 0);
+  const servingLanes = capacityLanes
+    .filter((l) => l.remaining > 0)
+    .sort((a, b) => b.remaining - a.remaining)
+    .slice(0, 4);
+  if (!geminiModels.length) {
+    geminiModels.push(
+      ...(
+        Deno.env.get('GEMINI_MODELS') ||
+        Deno.env.get('GEMINI_MODEL') ||
+        'gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.6-flash,gemini-3.7-flash,gemini-3.8-flash'
+      )
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean),
+    );
+  }
+
+  const gemini = geminiModels.map((m) => {
+    const used = counts.find((c) => c.provider === 'gemini' && c.model === m && c.day === pacific)?.requests || 0;
+    const cool = cooldowns.find((c) => c.provider === 'gemini' && c.model === m);
+    const probeOut = probeSaysOut('gemini', m);
+    const remaining = Math.max(0, QUOTA.geminiPerModel - used);
+    const out = Boolean(cool) || probeOut || remaining === 0;
+    return {
+      model: m,
+      used_today: used,
+      remaining: out && !cool ? 0 : remaining,
+      exhausted_until: cool
+        ? cool.until
+        : probeOut
+          ? 'quota spent (probe answered 429, reset 08:00 UTC)'
+          : remaining === 0
+            ? 'quota spent (reset 08:00 UTC)'
+            : null,
+      out,
+    };
+  });
+
+  const orUsed = counts
+    .filter((c) => c.provider === 'openrouter' && c.day === utc)
+    .reduce((n, c) => n + c.requests, 0);
+  const orCool = cooldowns.find((c) => c.provider === 'openrouter');
+  const orProbeOut = probes.some((p) => p.provider === 'openrouter' && !p.ok && /rate limit|quota|exceeded|429/i.test(p.detail));
+  const orRemaining = Math.max(0, QUOTA.openrouterPerDay - orUsed);
+  const orOut = Boolean(orCool) || orProbeOut || orRemaining === 0;
+  const openrouter = {
+    used_today: orUsed,
+    remaining: orOut && !orCool ? 0 : orRemaining,
+    exhausted_until: orCool
+      ? orCool.until
+      : orProbeOut
+        ? 'free daily limit spent (probe was refused, reset 00:00 UTC)'
+        : orRemaining === 0
+          ? 'quota spent (reset 00:00 UTC)'
+          : null,
+    out: orOut,
+  };
+
+  // One plain read of /models separates the three ways the router can be unavailable.
+  const base = Deno.env.get('FREELLMAPI_BASE_URL') || '';
+  const key = Deno.env.get('FREELLMAPI_API_KEY') || '';
+  let freellmapi: { reachable: boolean; reason: string | null; detail: string; latency_ms: number | null };
+  if (!base || !key) {
+    freellmapi = { reachable: false, reason: 'not_configured', detail: 'FREELLMAPI_BASE_URL or the key is not set', latency_ms: null };
+  } else {
+    const started = Date.now();
+    try {
+      const res = await fetchWithTimeout(base.replace(/\/$/, '') + '/models', { headers: { Authorization: 'Bearer ' + key } }, 8000);
+      const latency = Date.now() - started;
+      if (res.ok) {
+        freellmapi = { reachable: true, reason: null, detail: 'router answered', latency_ms: latency };
+      } else if (res.status === 401 || res.status === 403) {
+        freellmapi = { reachable: false, reason: 'auth', detail: 'the router rejected the key (' + res.status + ')', latency_ms: latency };
+      } else if (res.status === 530) {
+        freellmapi = { reachable: false, reason: 'tunnel_down', detail: 'Cloudflare 530: the tunnel is not connected, the cloudflared window is closed', latency_ms: latency };
+      } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+        freellmapi = { reachable: false, reason: 'app_down', detail: 'Cloudflare ' + res.status + ': the tunnel is up but nothing answers on localhost:31415, the router app is closed', latency_ms: latency };
+      } else {
+        freellmapi = { reachable: false, reason: 'error', detail: 'HTTP ' + res.status + ' from the router', latency_ms: latency };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const unreachable = /dns|resolve|not found|ENOTFOUND|failed to fetch|NetworkError|aborted|timed out/i.test(msg);
+      freellmapi = { reachable: false, reason: unreachable ? 'tunnel_down' : 'error', detail: msg, latency_ms: Date.now() - started };
+    }
+  }
+
+  const geminiAllOut = gemini.length > 0 && gemini.every((g) => g.out);
+
+  // The router's own counter for the month, so "tokens left" is measured rather than assumed.
+  // The 135M monthly figure is the owner's number; the router itself publishes no cap.
+  let routerUsage: { tokens?: number; requests?: number; month?: string } | null = null;
+  if (base && key) {
+    try {
+      const res = await fetchWithTimeout(base.replace(/\/$/, '') + '/usage', { headers: { Authorization: 'Bearer ' + key } }, 6000);
+      if (res.ok) routerUsage = await res.json();
+    } catch (_e) {
+      // no counter available; the panel says so instead of inventing a number
+    }
+  }
+  const ASSUMED_MONTHLY_TOKENS = 135000000;
+  const usedTokens = typeof routerUsage?.tokens === 'number' ? routerUsage.tokens : null;
+  const tokensLeft = usedTokens === null ? null : Math.max(0, ASSUMED_MONTHLY_TOKENS - usedTokens);
+
+  // Measured, not estimated: one open-math solve is ~1,250 tokens, one course solve with the
+  // professor sheets attached is ~3,370.
+  const COST = { openMath: 1250, course: 3370 };
+  const geminiRequestsLeft = gemini.reduce((n, g) => n + (g.out ? 0 : g.remaining), 0);
+  const openRouterLeft = openrouter.out ? 0 : openrouter.remaining;
+  const routerSolvesOpen = tokensLeft === null ? null : Math.floor(tokensLeft / COST.openMath);
+  const routerSolvesCourse = tokensLeft === null ? null : Math.floor(tokensLeft / COST.course);
+
+  return {
+    checked_at: now.toISOString(),
+    limits: { gemini_per_model_per_day: QUOTA.geminiPerModel, openrouter_per_day: QUOTA.openrouterPerDay },
+    resets: {
+      gemini: '10:00 EET (Pacific midnight)',
+      openrouter: '02:01 EET (UTC midnight)',
+    },
+    costs: { open_math_tokens: COST.openMath, course_tokens: COST.course },
+    gemini: { models: gemini, all_out: geminiAllOut, requests_left: geminiRequestsLeft },
+    openrouter,
+    freellmapi: {
+      ...freellmapi,
+      tokens_used_this_month: usedTokens,
+      assumed_monthly_tokens: ASSUMED_MONTHLY_TOKENS,
+      tokens_left: tokensLeft,
+      solves_left_open_math: routerSolvesOpen,
+      solves_left_course: routerSolvesCourse,
+    },
+    horde: { metered: false, note: 'unmetered, 9-16s when a worker exists' },
+    remaining: {
+      // Google and OpenRouter are the hard daily caps. Images can only come from Gemini, so the
+      // image figure is the Gemini request pool itself, not an extra pool.
+      today_text_solves: geminiRequestsLeft + openRouterLeft,
+      today_image_solves: geminiRequestsLeft,
+      today_course_solves: geminiRequestsLeft + openRouterLeft,
+      router_open_math_solves: routerSolvesOpen,
+      router_course_solves: routerSolvesCourse,
+    },
+    // Only true when nothing with a hard cap is left. A spent Google and OpenRouter pool is not the
+    // same thing as no capacity: the other lanes still answer.
+    upstream_exhausted: capacityRemaining === 0,
+    capacity: { remaining_today: capacityRemaining, serving: servingLanes },
+  };
+};
+
+
+// A new password for an admin reset. Supabase stores only a hash, so nothing can read an old one;
+// this generates a fresh one and hands it back exactly once.
+const newPassword = () => {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%*?';
+  const all = letters + digits + symbols;
+  const pick = (set: string) => {
+    const b = new Uint8Array(1);
+    crypto.getRandomValues(b);
+    return set[b[0] % set.length];
+  };
+  const chars = [pick(letters), pick(digits), pick(symbols)];
+  while (chars.length < 14) chars.push(pick(all));
+  for (let i = chars.length - 1; i > 0; i--) {
+    const b = new Uint8Array(1);
+    crypto.getRandomValues(b);
+    const j = b[0] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join('');
 };
 
 Deno.serve(async (req) => {
@@ -257,16 +1231,19 @@ Deno.serve(async (req) => {
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
     const adminPasscode = Deno.env.get('ADMIN_PASSCODE');
     const supabaseUrl = Deno.env.get('SUPABASE_URL') || 'https://fdgdpntrusmownweofpo.supabase.co';
-    const body = await req.json();
+    const requestUrl = new URL(req.url);
+    const body = req.method === 'GET' ? { mode: requestUrl.searchParams.get('mode') || '' } : await req.json();
+    const modeParam = String(body?.mode || '');
 
-    // Provider routing: Gemini by default, OpenRouter when the visitor picks one of its models.
+    // Automatic routing: the student never picks a model, so the server ignores any model fields
+    // the client still sends and walks the chain in its own order.
     const openRouterKey = Deno.env.get('OPENROUTER_API_KEY');
-    const provider: 'gemini' | 'openrouter' = body.provider === 'openrouter' ? 'openrouter' : 'gemini';
-    const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
+    const provider = 'auto';
+    const requestedModel = '';
     // Open Math is not a course: no professor style, no retrieved documents, no course instructions.
     const openMath = body.openMath === true || !body.course || body.course.id === 'open-math';
 
-    const preferredId = provider === 'openrouter' ? 'openrouter' : 'gemini';
+    const preferredId = 'auto';
 
     // Try the visitor's provider first, then the rest of the configured chain. Only a request that
     // no provider could serve comes back as an error, and that error names the whole chain.
@@ -277,20 +1254,41 @@ Deno.serve(async (req) => {
       preferredModelId: string,
       imageOnly: boolean,
     ) => {
-      const chain = buildProviderChain(preferredId, preferredModelId, imageOnly);
+      const chain = await buildProviderChain(preferredId, preferredModelId, imageOnly);
       const attempts: { provider: string; error: string }[] = [];
       const deadline = Date.now() + CHAIN_BUDGET_MS;
+      const cooldowns = await loadCooldowns();
       for (const spec of chain) {
+        const cooling = cooldowns[spec.id + ':' + spec.model];
+        if (cooling && cooling > Date.now()) {
+          attempts.push({ provider: spec.label, error: 'skipped: cooling down until ' + new Date(cooling).toISOString() });
+          continue;
+        }
         const remaining = deadline - Date.now();
-        if (remaining < MIN_ATTEMPT_MS) {
+        if (remaining < MIN_ATTEMPT_MS && spec !== chain[chain.length - 1]) {
           attempts.push({ provider: spec.label, error: 'skipped: no time left in the chain budget' });
           continue;
         }
-        const attemptTimeout = Math.min(remaining, PROVIDER_TIMEOUT_MS);
+        const isLast = spec === chain[chain.length - 1];
+        await bumpProviderRequest(spec.id, spec.model);
+        const cap = spec.timeoutMs ?? PROVIDER_TIMEOUT_MS;
+        const attemptTimeout = Math.min(
+          Math.max(remaining, isLast ? LAST_PROVIDER_MIN_MS : 0),
+          cap,
+        );
         try {
           const text =
             spec.kind === 'gemini'
               ? await callGemini(spec.apiKey, spec.model, parts, jsonMode, attemptTimeout)
+              : spec.kind === 'cohere'
+              ? await callCohere({
+                  timeoutMs: attemptTimeout,
+                  baseUrl: spec.baseUrl,
+                  apiKey: spec.apiKey,
+                  model: spec.model,
+                  prompt,
+                  maxTokens: spec.maxTokens,
+                })
               : await callOpenAiChat({
                   timeoutMs: attemptTimeout,
                   baseUrl: spec.baseUrl,
@@ -304,15 +1302,41 @@ Deno.serve(async (req) => {
                       : undefined,
                 });
           if (!text || !text.trim()) throw new Error('empty answer');
-          return { text, spec, attempts, configured: chain.length > 0 };
+          const verdict = verifyAnswer(text, jsonMode);
+          if (!verdict.ok) {
+            attempts.push({ provider: spec.label, error: 'failed verification: ' + verdict.reason });
+            console.error(`solve-math: ${spec.id}:${spec.model} rejected by verification: ${verdict.reason}`);
+            continue;
+          }
+          console.log(`solve-math: answered by ${spec.id}:${spec.model}`);
+          return { text, parsed: verdict.parsed, spec, attempts, configured: chain.length > 0 };
         } catch (err) {
           const rawMessage = err instanceof Error ? err.message : String(err);
           const message = /abort/i.test(rawMessage) ? 'took too long to answer (timed out)' : rawMessage;
           attempts.push({ provider: spec.label, error: message });
+          await markCooldown(spec, message);
           console.error(`solve-math: ${spec.id} failed: ${message}`);
         }
       }
-      return { text: '', spec: null, attempts, configured: chain.length > 0 };
+      return { text: '', parsed: null, spec: null, attempts, configured: chain.length > 0 };
+    };
+
+    // Image questions need a vision model, and only Gemini reads images today. Say so plainly.
+    const visionError = (attempts: { provider: string; error: string }[]) => {
+      const cooldownsNow = attempts
+        .map((a) => /cooling down until ([0-9T:.\-Z]+)/.exec(a.error)?.[1])
+        .filter(Boolean) as string[];
+      const soonest = cooldownsNow.length
+        ? new Date(Math.min(...cooldownsNow.map((t) => Date.parse(t)))).toISOString().slice(11, 16) + ' UTC'
+        : 'later today';
+      return jsonResponse(
+        {
+          error: `Image questions need the vision model, and it has no quota right now (back around ${soonest}). Your quota is unchanged. Paste the question as text and the tutor can answer it now.`,
+          code: 'vision_unavailable',
+          attempts,
+        },
+        503,
+      );
     };
 
     const chainError = (attempts: { provider: string; error: string }[], configured: boolean) => {
@@ -330,14 +1354,26 @@ Deno.serve(async (req) => {
 
     // 1. Admin Document Indexing
     if (body.mode === 'index_document') {
-      if (!adminPasscode) {
-        return jsonResponse({ error: 'ADMIN_PASSCODE is not configured on the server.' }, 500);
+      const indexBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const indexUser = await authUser(indexBearer);
+      const indexProfile = indexUser ? await ensureProfile(indexUser) : null;
+      // Course documents belong to professors and the owner only. An admin runs the Users page and
+      // nothing else, so this is a named role list, not a rank threshold.
+      const indexRole = String(indexProfile?.role || '').toLowerCase();
+      if (!indexProfile || (indexRole !== 'professor' && indexRole !== 'owner')) {
+        return jsonResponse({ error: 'Only a professor account can manage course documents.', code: 'forbidden' }, 403);
       }
-      if (body.passcode !== adminPasscode) {
-        return new Response(JSON.stringify({ error: 'Invalid admin passcode' }), {
-          status: 401,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
+      // The owner is the authority: no passcode for the owner. Professors keep the passcode.
+      if (indexRole !== 'owner') {
+        if (!adminPasscode) {
+          return jsonResponse({ error: 'ADMIN_PASSCODE is not configured on the server.' }, 500);
+        }
+        if (body.passcode !== adminPasscode) {
+          return new Response(JSON.stringify({ error: 'Invalid admin passcode' }), {
+            status: 401,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
       }
 
       const document = body.document;
@@ -358,6 +1394,13 @@ Deno.serve(async (req) => {
 
     // 2. Follow-up Q&A
     if (body.mode === 'followup') {
+      // A follow-up needs an account. Until now the gateway's JWT check was the only thing
+      // guarding this branch; the guest trial needs that check open, so it is enforced here.
+      const followBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const followUser = await authUser(followBearer);
+      if (!followUser) {
+        return jsonResponse({ error: 'Sign in to ask a follow-up question.', code: 'auth_required' }, 401);
+      }
       const prompt = openMath
         ? `You are MathMate AI, a general mathematics tutor. No course or professor context applies.
 Original Question: ${body.originalQuestion}
@@ -407,7 +1450,9 @@ Return ONLY valid JSON with this shape:
   "steps": ["first step in Egyptian Arabic with its formula", "second step", "..."],
   "closing": "one short sentence confirming the final answer"
 }`;
-      const res = await runChain(prompt, [{ text: prompt }], true, requestedModel, false);
+      // jsonMode off: the Arabic answer has its own {intro,steps,closing} shape, and the
+      // solution verifier would reject it for having no finalAnswer/stepByStep.
+      const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);
       if (!res.text) return chainError(res.attempts, res.configured);
       let parsed: any = null;
       try {
@@ -430,6 +1475,323 @@ Return ONLY valid JSON with this shape:
       });
     }
 
+    // 2a. The app asks for the current allowance before starting a multi-problem document.
+    if (body.mode === 'usage') {
+      const usageBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const usageUser = await authUser(usageBearer);
+      if (!usageUser) {
+        return jsonResponse(
+          usageBearer
+            ? { error: 'Your session expired. Sign in again.', code: 'session_expired' }
+            : { error: 'Sign in to solve problems.', code: 'auth_required' },
+          401,
+        );
+      }
+      const u = await checkUsage(usageUser);
+      // The tier table travels with the answer so the panel can name the current tier and the
+      // next one without a second copy of those numbers in the frontend.
+      let tiers: { name: string; label: string; daily_limit: number }[] = [];
+      try {
+        const tRes = await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/tiers?select=name,label,daily_limit&order=daily_limit.asc',
+          { headers: serverHeaders() },
+          4000,
+        );
+        if (tRes.ok) tiers = await tRes.json();
+      } catch (_e) {
+        // the panel still shows the live remaining count without the tier list
+      }
+      return jsonResponse({
+        tier: u.tier,
+        role: u.role,
+        used: u.used,
+        limit: u.limit,
+        balance: u.limit < 0 ? -1 : Math.max(0, u.limit - u.used),
+        remaining: u.limit < 0 ? -1 : Math.max(0, u.limit - u.used),
+        resetsAt: u.resetsAt,
+        referralCode: (u as any).referralCode || '',
+        tiers,
+      });
+    }
+
+    // 2b-2. A new account arrives with an invite code from someone else's link. One credit per
+    // person who actually signed up, never per click: the referee row is unique, so a second claim
+    // from the same account cannot pay twice.
+    if (modeParam === 'claim_referral') {
+      const refBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const refUser = await authUser(refBearer);
+      if (!refUser) {
+        return jsonResponse({ error: 'Sign in to claim an invite.', code: 'auth_required' }, 401);
+      }
+      const code = String(body.code || '').trim().toLowerCase();
+      if (!code) return jsonResponse({ error: 'An invite code is required.' }, 400);
+      // The whole claim runs inside one database function: it resolves the code, inserts the
+      // referral once (referee_id is unique), and credits the inviter in the same transaction.
+      let claim: any = null;
+      try {
+        const res = await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/claim_referral', {
+          method: 'POST',
+          headers: serverHeaders(),
+          body: JSON.stringify({ p_referee: refUser.id, p_code: code }),
+        }, 6000);
+        if (res.ok) claim = await res.json().catch(() => null);
+      } catch (_e) {
+        claim = null;
+      }
+      if (!claim || typeof claim !== 'object') {
+        return jsonResponse({ error: 'Could not record the invite right now. Try again in a moment.' }, 503);
+      }
+      return jsonResponse(claim);
+    }
+
+    // 2c. Upstream quota state: read-only, admin only, safe to poll.
+    if (modeParam === 'upstream_status') {
+      const quotaBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const quotaUser = await authUser(quotaBearer);
+      if (!quotaUser) {
+        return jsonResponse(
+          quotaBearer
+            ? { error: 'Your session expired. Sign in again.', code: 'session_expired' }
+            : { error: 'Sign in to view upstream status.', code: 'auth_required' },
+          401,
+        );
+      }
+      const quotaProfile = await ensureProfile(quotaUser);
+      if (rankOf(quotaProfile.role) < MODE_MIN_RANK.upstream_status) {
+        return rankRefusal('upstream_status', quotaProfile.role);
+      }
+      return jsonResponse(await upstreamStatus());
+    }
+
+    // 2d. Live provider/model status for the admin panel.
+    if (modeParam === 'model_status') {
+      const statusBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const statusUser = await authUser(statusBearer);
+      if (!statusUser) {
+        return jsonResponse(
+          statusBearer
+            ? { error: 'Your session expired. Sign in again.', code: 'session_expired' }
+            : { error: 'Sign in to view model status.', code: 'auth_required' },
+          401,
+        );
+      }
+      const statusProfile = await ensureProfile(statusUser);
+      if (rankOf(statusProfile.role) < MODE_MIN_RANK.model_status) {
+        return rankRefusal('model_status', statusProfile.role);
+      }
+      const models = await modelStatus(Boolean(body.force));
+      const upstream = await upstreamStatus();
+      return jsonResponse({ models, checkedAt: new Date().toISOString(), upstream });
+    }
+
+    // 2e. Admin password reset. This sets a NEW password and returns it once; there is no way to
+    // read an existing one, because Supabase stores only a hash.
+    if (modeParam === 'admin_reset_password') {
+      const resetBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const resetUser = await authUser(resetBearer);
+      if (!resetUser) {
+        return jsonResponse(
+          resetBearer
+            ? { error: 'Your session expired. Sign in again.', code: 'session_expired' }
+            : { error: 'Sign in to reset a password.', code: 'auth_required' },
+          401,
+        );
+      }
+      const resetProfile = await ensureProfile(resetUser);
+      if (rankOf(resetProfile.role) < MODE_MIN_RANK.admin_reset_password) {
+        return rankRefusal('admin_reset_password', resetProfile.role);
+      }
+      // Discrete admin permissions: the owner always passes, an admin only when the owner has left
+      // that permission on for them. Read per request, so a revocation lands on the next action.
+      if (rankOf(resetProfile.role) < 4) {
+        const permRes = await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/admin_permissions?user_id=eq.' + resetUser.id + '&select=can_reset_password',
+          { headers: serverHeaders() },
+          4000,
+        );
+        const permRows: any = permRes.ok ? await permRes.json().catch(() => null) : null;
+        const allowed = Array.isArray(permRows) && permRows.length ? permRows[0].can_reset_password !== false : true;
+        if (!allowed) {
+          return jsonResponse(
+            { error: 'Your admin permissions do not include resetting passwords.', code: 'permission_denied', permission: 'reset_password' },
+            403,
+          );
+        }
+      }
+      const targetId = String(body.user_id || '').trim();
+      if (!targetId) return jsonResponse({ error: 'user_id is required.' }, 400);
+      // An admin cannot reset a password on an owner, on another admin, or on themselves through
+      // this door: only a strictly higher role may act on an account.
+      const targetRoleRes = await fetchWithTimeout(
+        SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + targetId + '&select=role',
+        { headers: serverHeaders() },
+        4000,
+      );
+      const targetRole = targetRoleRes.ok ? ((await targetRoleRes.json())?.[0]?.role ?? 'student') : 'student';
+      if (rankOf(targetRole) >= rankOf(resetProfile.role)) {
+        return jsonResponse(
+          { error: 'You cannot act on an account at or above your own role.', code: 'forbidden' },
+          403,
+        );
+      }
+
+      const password = newPassword();
+      const res = await fetchWithTimeout(SUPABASE_URL_ENV + '/auth/v1/admin/users/' + targetId, {
+        method: 'PUT',
+        headers: serverHeaders(),
+        body: JSON.stringify({ password }),
+      }, 12000);
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || data?.error || data?.code) {
+        const message = data?.msg || data?.error_description || data?.error?.message || data?.error || 'The password was not changed (' + res.status + ').';
+        return jsonResponse({ error: String(message) }, 502);
+      }
+      try {
+        await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/admin_audit', {
+          method: 'POST',
+          headers: { ...serverHeaders(), Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            admin_user_id: resetUser.id,
+            admin_email: resetUser.email,
+            target_user_id: targetId,
+            target_email: data?.email || '',
+            action: 'reset_password',
+            new_value: 'new password set, value not stored',
+          }),
+        }, 5000);
+      } catch (_e) {
+        // the reset itself already happened
+      }
+      return jsonResponse({ email: data?.email || '', password });
+    }
+
+    // 2b. Every solve is tied to a signed-in user with an allowance from the tiers table.
+    const bearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+    const user = await authUser(bearer);
+    // No token at all is a guest: two free solves before an account is needed. A token the server
+    // rejects is an expired session, never a guest, so it can never reset the trial.
+    const isGuest = !user && !bearer;
+    if (!user && bearer) {
+      return jsonResponse({ error: 'Your session expired. Sign in again.', code: 'session_expired' }, 401);
+    }
+    // The guest's own handle. The page keeps it in local storage; if it is missing we mint one and
+    // hand it back, so the count follows the browser even when storage was cleared.
+    const guestToken = isGuest
+      ? String((body as any).guestToken || '').trim().slice(0, 64) || crypto.randomUUID()
+      : '';
+    // An unconfirmed email cannot solve. Supabase refuses the sign-in itself once confirmation is
+    // required, so this is the second lock: a token for an unconfirmed account still gets nothing.
+    if (user && !user.confirmed) {
+      // An owner or admin can let a specific account through without confirming, from the Users page.
+      let allowedIn = false;
+      try {
+        const ov = await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + user.id + '&select=email_verified_override',
+          { headers: serverHeaders() },
+          4000,
+        );
+        if (ov.ok) {
+          const rows = await ov.json();
+          allowedIn = Boolean(rows && rows[0] && rows[0].email_verified_override);
+        }
+      } catch (_e) {
+        allowedIn = false;
+      }
+      if (!allowedIn) {
+        return jsonResponse(
+          {
+            error: 'Confirm your email address first: open the link we sent you, then sign in again.',
+            code: 'email_unconfirmed',
+          },
+          403,
+        );
+      }
+    }
+    // Moderation gates, before any provider is touched: a banned address cannot reach a model at
+    // all, and a banned account cannot solve even with a valid session.
+    const clientIp = (
+      req.headers.get('cf-connecting-ip') ||
+      (req.headers.get('x-forwarded-for') || '').split(',')[0] ||
+      ''
+    ).trim();
+    if (clientIp) {
+      try {
+        const banRes = await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/rpc/is_ip_banned',
+          { method: 'POST', headers: serverHeaders(), body: JSON.stringify({ p_ip: clientIp }) },
+          4000,
+        );
+        if (banRes.ok) {
+          const banned = await banRes.json().catch(() => false);
+          if (banned === true) {
+            return jsonResponse({ error: 'This network is blocked from using MathMate.', code: 'ip_banned' }, 403);
+          }
+        }
+      } catch (_e) {
+        // A lookup failure must not lock out every student; the account check below still runs.
+      }
+    }
+    if (user) try {
+      const pRes = await fetchWithTimeout(
+        SUPABASE_URL_ENV + '/rest/v1/profiles?select=banned&user_id=eq.' + encodeURIComponent(user.id) + '&limit=1',
+        { headers: serverHeaders() },
+        4000,
+      );
+      if (pRes.ok) {
+        const rows = await pRes.json().catch(() => []);
+        if (Array.isArray(rows) && rows.length && rows[0].banned) {
+          return jsonResponse({ error: 'This account is suspended. Contact the administrator.', code: 'account_banned' }, 403);
+        }
+      }
+    } catch (_e) {
+      // Same reasoning: never fail a solve because the moderation lookup hiccuped.
+    }
+
+    let gate: any;
+    if (isGuest) {
+      // The trial is counted on the server, so clearing the browser's storage does not hand out
+      // two more. A per-address cap sits behind it so a script cannot farm fresh tokens.
+      const qRes = await fetchWithTimeout(
+        SUPABASE_URL_ENV + '/rest/v1/rpc/guest_quota',
+        { method: 'POST', headers: serverHeaders(), body: JSON.stringify({ p_token: guestToken, p_ip: clientIp || null }) },
+        5000,
+      );
+      const qJson = qRes.ok ? await qRes.json().catch(() => null) : null;
+      const row = Array.isArray(qJson) ? qJson[0] : qJson;
+      if (!row || typeof row.allowed !== 'boolean') {
+        return jsonResponse(
+          { error: 'The free trial is unavailable right now. Create a free account to keep solving.', code: 'guest_unavailable' },
+          503,
+        );
+      }
+      if (!row.allowed) {
+        return jsonResponse(
+          {
+            error: `You have used your ${row.solve_limit} free solves. Create a free account to keep solving.`,
+            code: 'guest_limit_reached',
+            guest: { used: row.used, limit: row.solve_limit, remaining: 0, resetAt: row.reset_at },
+          },
+          429,
+        );
+      }
+      gate = { allowed: true, tier: 'guest', used: row.used, limit: row.solve_limit, resetsAt: row.reset_at };
+    } else {
+      gate = await checkUsage(user!);
+    }
+    if (!gate.allowed) {
+      return jsonResponse(
+        {
+          error: `You have used your ${gate.limit} solves for today, resets at ${gate.resetsAt}.`,
+          code: 'limit_reached',
+          tier: gate.tier,
+          used: gate.used,
+          limit: gate.limit,
+          resetsAt: gate.resetsAt,
+        },
+        429,
+      );
+    }
+
     // 3. Solve New Question with Professor RAG Style
     const referencesText = openMath
       ? ''
@@ -437,12 +1799,34 @@ Return ONLY valid JSON with this shape:
           .map((r: any, idx: number) => `[Reference ${idx + 1}: ${r.title}]\n${r.content}`)
           .join('\n\n');
 
+
+    // The operation the student picked on the page. It used to be only a LaTeX paste button, so
+    // the model guessed from the wording and could answer a derivative question with an integral.
+    // Each entry tells the model the one thing to do, and says plainly that it wins.
+    const OPERATION_DIRECTIVES: Record<string, string> = {
+      derivative:
+        'DIFFERENTIATION. Differentiate the given expression with respect to x and simplify. Do NOT integrate, do NOT solve it as an equation, do NOT expand a series, do NOT evaluate a limit. The question text may be short or oddly worded ("equation x + 2"); treat what follows as the expression to differentiate. The derivative of x + 2 is 1.',
+      integral:
+        'INTEGRATION. Integrate the given expression with respect to the stated variable. Do NOT differentiate, do NOT solve it as an equation. For an indefinite integral add + C and say why; for a definite integral evaluate the bounds.',
+      ode:
+        'SOLVING A DIFFERENTIAL EQUATION. Treat the given relation as an ordinary differential equation: state its order and linearity, find the general solution with the standard method, and apply any initial conditions that are given. Do not merely differentiate or integrate the expression as the final answer.',
+      matrix:
+        'MATRIX WORK. Perform the matrix operation the question asks for (determinant, inverse, product, transpose, rank or eigenvalues/eigenvectors). Show the matrix arithmetic step by step, and state the answer as a matrix, determinant or scalar as appropriate.',
+      limit:
+        'LIMITS. Evaluate the limit as stated. Name the technique you use (direct substitution, factoring, rationalising, L\'Hopital, standard limits, squeeze). Do NOT integrate or differentiate as the goal; a derivative may appear only as part of the technique, never as the answer.',
+      series:
+        'SERIES. Work with the given series: decide convergence or divergence, or find its sum, and name the test you use (comparison, ratio, root, integral, alternating, p-series, geometric). State the conclusion clearly.',
+    };
+
     const generalPrompt = `You are MathMate AI, a general mathematics tutor. Solve any mathematics problem from any level, with no course or professor context.
 STRICT RULES:
 1. Choose the most standard technique for the problem and name the rule or formula you use.
 2. Show every intermediate step clearly. Use KaTeX ($...$ for inline, $$...$$ for display math).
 3. Respond in ${body.language === 'ar' ? 'Arabic (keeping math symbols in LaTeX)' : 'English'}.
-4. Return ONLY valid JSON matching this schema:
+4. VERIFY BEFORE YOU RETURN. Substitute your final answer back into the original equation (or check it against the original conditions) and confirm both sides match.
+5. Handle resonance explicitly. If the forcing term duplicates a homogeneous solution, the particular solution needs an extra factor of x. If your substitution does not balance, the factor is missing: fix it before returning.
+6. Add a final entry to stepByStep that begins "Verification:" and states in one or two sentences what you substituted and what matched. If it does not match, do not return that answer.
+7. Return ONLY valid JSON matching this schema:
 {
   "given": "string",
   "required": "string",
@@ -452,7 +1836,16 @@ STRICT RULES:
   "additionalExplanation": "string"
 }`;
 
-    const systemPrompt = openMath
+    const operationKey = String((body as any).operation || '').toLowerCase();
+    const operationDirective = OPERATION_DIRECTIVES[operationKey] || '';
+    const operationBlock = operationDirective
+      ? `SELECTED OPERATION - the student chose this on the page, and it overrides every other reading of the question:
+${operationDirective}
+If the wording seems to ask for something else, still perform the selected operation, and open stepByStep with one short line saying you followed the selected operation.
+
+`
+      : '';
+    const basePrompt = openMath
       ? generalPrompt
       : `You are MathMate AI – Learn Mathematics the Way Your Professor Teaches It.
 Course: ${body.course.name} (${body.course.code})
@@ -467,7 +1860,10 @@ STRICT RULES:
 2. Do NOT copy answers from references—apply the professor's solving pattern to the new problem.
 3. Show every intermediate calculation clearly. Use KaTeX ($...$ for inline, $$...$$ for display math).
 4. Respond in ${body.language === 'ar' ? 'Arabic (keeping math symbols in LaTeX)' : 'English'}.
-5. Return ONLY valid JSON matching this schema:
+5. VERIFY BEFORE YOU RETURN. Substitute your final answer back into the original equation (or check it against the original conditions) and confirm both sides match.
+6. Handle resonance explicitly. If the forcing term duplicates a homogeneous solution, the particular solution needs an extra factor of x. If your substitution does not balance, the factor is missing: fix it before returning.
+7. Add a final entry to stepByStep that begins "Verification:" and states in one or two sentences what you substituted and what matched. If it does not match, do not return that answer.
+8. Return ONLY valid JSON matching this schema:
 {
   "given": "string",
   "required": "string",
@@ -477,44 +1873,116 @@ STRICT RULES:
   "additionalExplanation": "string"
 }`;
 
-    const parts: any[] = [{ text: `${systemPrompt}\n\nStudent Question:\n${body.question || 'Solve the attached image problem.'}` }];
+    const systemPrompt = `${operationBlock}${basePrompt}`;
 
+    // Nothing here can be a problem, so refuse before any provider is touched: no tokens, no
+    // quota, and the cheapest possible check (this is deliberately not a math classifier, which
+    // would end up refusing real short questions like "integrate x^2").
+    if (!String(body.question || '').trim()) {
+      return jsonResponse(
+        {
+          error: 'Type the problem you want solved, for example: integrate x^2 sin(x) dx.',
+          code: 'empty_question',
+        },
+        400,
+      );
+    }
+
+    // Image upload was removed: pictures were misread often enough that a student could spend a
+    // solve for nothing. Refuse it here too, so hiding the button is not the only guard.
     if (body.imageBase64) {
-      const match = body.imageBase64.match(/^data:(image\/\w+);base64,(.+)$/);
-      if (match) {
-        parts.push({
-          inlineData: {
-            mimeType: match[1],
-            data: match[2],
-          },
-        });
-      }
+      return jsonResponse(
+        {
+          error: 'Image upload has been removed. Upload the exercise as a PDF, or paste the problem as text.',
+          code: 'image_not_supported',
+        },
+        400,
+      );
     }
 
-    const solveModel = provider === 'openrouter' ? requestedModel : requestedModel || 'gemini-3.5-flash';
-    const questionText = `${systemPrompt}\n\nStudent Question:\n${
-      body.question || 'Solve the attached image problem.'
-    }`;
+    const parts: any[] = [{ text: `${systemPrompt}
 
-    const imageOnly = Boolean(body.imageBase64);
-    let parsed: any = null;
-    let lastRes: any = null;
-    for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
-      lastRes = await runChain(questionText, parts, true, solveModel, imageOnly);
-      if (!lastRes.text) break;
+Student Question:
+${body.question || ''}` }];
+
+    const solveModel = '';
+    const questionText = `${systemPrompt}
+
+Student Question:
+${body.question || ''}`;
+
+    // Nothing needs a vision model any more, so every lane is eligible for every request.
+    const imageOnly = false;
+    // One pass: the chain itself rejects any answer that fails verification and tries the next
+    // provider, all inside the same 60s budget. One question asked = one solve on the allowance,
+    // whether it ends in a delivered answer or the honest failure sentence.
+    const lastRes = await runChain(questionText, parts, true, solveModel, imageOnly);
+    const parsed: any = lastRes.parsed || null;
+    if (!parsed) {
+      // Nothing was delivered, so nothing is taken from the allowance.
+      return chainError(lastRes.attempts, lastRes.configured);
+    }
+    if (user) {
+      await recordSolve(user, gate.used);
+    } else {
+      // A guest's solve is counted against the trial, not against an account.
       try {
-        parsed = parseJsonBlock(lastRes.text);
-      } catch (err) {
-        console.error(
-          `solve-math: unreadable JSON from ${lastRes.spec?.id}:${lastRes.spec?.model} (attempt ${attempt + 1})`,
+        await fetchWithTimeout(
+          SUPABASE_URL_ENV + '/rest/v1/rpc/guest_record',
+          { method: 'POST', headers: serverHeaders(), body: JSON.stringify({ p_token: guestToken, p_ip: clientIp || null, p_ua: (req.headers.get('user-agent') || '').slice(0, 300) }) },
+          5000,
         );
+      } catch (_e) {
+        // Counting is best effort; the next request re-reads the stored number.
       }
     }
-    if (!parsed) return chainError(lastRes?.attempts || [], lastRes?.configured ?? true);
+
+    // Per-lane daily usage: one row per lane per day, so the dashboard can show the true total
+    // across every lane with the breakdown under it. The token figure is an estimate from the
+    // characters sent and returned, because none of these providers hand back an exact count in a
+    // way we keep; it is used for the monthly math, never for anything a student sees.
+    try {
+      const estimatedTokens = Math.ceil((String(questionText || '').length + JSON.stringify(parsed).length) / 4);
+      await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/bump_lane_usage', {
+        method: 'POST',
+        headers: serverHeaders(),
+        body: JSON.stringify({ p_provider: lastRes?.spec?.id || '', p_model: lastRes?.spec?.model || '', p_tokens: estimatedTokens }),
+      }, 5000);
+    } catch (_e) {
+      // Counting usage must never cost the student their answer.
+    }
+
+    // Personal history is written here, server-side, with the owner's id. The table has row level
+    // security on user_id = auth.uid(), so a client can only ever read back its own rows.
+    if (user) try {
+      await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/solve_history', {
+        method: 'POST',
+        headers: { ...serverHeaders(), Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          user_id: user.id,
+          question: String(body.question || '').slice(0, 2000),
+          course_id: body.course && body.course.id ? String(body.course.id) : '',
+          open_math: Boolean(body.openMath),
+          solution: parsed,
+          lane_provider: lastRes?.spec?.id || '',
+          lane_model: lastRes?.spec?.model || '',
+          ip: clientIp || null,
+        }),
+      }, 5000);
+    } catch (_e) {
+      // History is a convenience; a failed write must never cost the student their answer.
+    }
 
     const normalized = normalizeMathDelimiters(parsed);
 
     return jsonResponse({
+      usage: {
+        tier: gate.tier,
+        used: gate.used + 1,
+        limit: gate.limit,
+        remaining: gate.limit < 0 ? -1 : Math.max(0, gate.limit - gate.used - 1),
+        resetsAt: gate.resetsAt,
+      },
       solution: {
         ...normalized,
         matchedExamples: (openMath ? [] : body.references || []).map((r: any) => ({
@@ -528,7 +1996,19 @@ STRICT RULES:
         answeredBy: lastRes?.spec?.label || '',
         attempts: lastRes?.attempts || [],
         openMath,
+        guest: isGuest,
       },
+      ...(isGuest
+        ? {
+            guestToken,
+            guest: {
+              used: gate.used + 1,
+              limit: gate.limit,
+              remaining: Math.max(0, gate.limit - gate.used - 1),
+              resetsAt: gate.resetsAt,
+            },
+          }
+        : {}),
     });
   } catch (err: any) {
     return new Response(JSON.stringify({ error: err.message }), {

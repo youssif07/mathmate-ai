@@ -17,5 +17,14 @@
 
 /* Arabic explanation: right-to-left prose, but formulas keep their own left-to-right order. */
 .mm-ar-explain { text-align: right; }
+/* Each step is one Arabic line, then its equation on its own line, centered and never wrapped. */
+.mm-ar-explain li > p.mm-ar-step-text { margin: 0; }
+.mm-ar-math {
+  direction: ltr;
+  text-align: center;
+  white-space: nowrap;
+  overflow-x: auto;
+  margin-top: 0.15rem;
+}
 .mm-ar-explain .katex,
 .mm-ar-explain .katex * { direction: ltr; unicode-bidi: isolate; }

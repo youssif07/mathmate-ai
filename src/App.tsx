@@ -2030,14 +2030,27 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     {arErr && <span className="text-[11px] text-rose-600">{arErr}</span>}
                   </div>
                   {arExplain && arShown && (() => {
-                    let parts: { intro: string; steps: string[]; closing: string } = {
+                    type ArStep = { text: string; math: string };
+                    let parts: { intro: string; steps: ArStep[]; closing: string; closingMath: string } = {
                       intro: '',
-                      steps: [arExplain.text],
+                      steps: [{ text: arExplain.text, math: '' }],
                       closing: '',
+                      closingMath: '',
                     };
                     try {
                       const parsed = JSON.parse(arExplain.text);
-                      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.steps)) parts = parsed;
+                      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.steps)) {
+                        parts = {
+                          intro: String(parsed.intro || ''),
+                          steps: parsed.steps.map((step: any) =>
+                            step && typeof step === 'object'
+                              ? { text: String(step.text || ''), math: String(step.math || '') }
+                              : { text: String(step || ''), math: '' },
+                          ),
+                          closing: String(parsed.closing || ''),
+                          closingMath: String(parsed.closingMath || ''),
+                        };
+                      }
                     } catch {
                       // plain text fallback
                     }
@@ -2045,13 +2058,21 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       <div dir="rtl" className="mm-ar-explain mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200 space-y-2">
                         {parts.intro && <p><MathText text={parts.intro} /></p>}
                         {parts.steps.length > 0 && (
-                          <ol className="list-decimal pr-5 space-y-1.5">
+                          <ol className="list-decimal pr-5 space-y-2.5">
                             {parts.steps.map((step, i) => (
-                              <li key={i}><MathText text={step} /></li>
+                              <li key={i}>
+                                {step.text && <p className="mm-ar-step-text"><MathText text={step.text} /></p>}
+                                {step.math && (
+                                  <div className="mm-ar-math"><MathText text={step.math} /></div>
+                                )}
+                              </li>
                             ))}
                           </ol>
                         )}
                         {parts.closing && <p className="font-semibold"><MathText text={parts.closing} /></p>}
+                        {parts.closingMath && (
+                          <div className="mm-ar-math font-semibold"><MathText text={parts.closingMath} /></div>
+                        )}
                       </div>
                     );
                   })()}
