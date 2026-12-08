@@ -987,7 +987,11 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
         setAnsweredBy((data as any)?.meta?.answeredBy || '');
         if (isGuest && (data as any)?.guest) setGuestLeft(Number((data as any).guest.remaining) || 0);
         setCurrentSolution(data.solution);
-        if (!isGuest) setCooldownLeft(60);
+        // The server paces every student at one question a minute, and the owner and admins are
+        // exempt there. The countdown used to start for them too, so the owner's own site locked its
+        // Solve button for a minute after each of his questions. Only paced accounts get the clock.
+        const pacedAccount = !(String(role || '').toLowerCase() === 'owner' || String(role || '').toLowerCase() === 'admin');
+        if (!isGuest && pacedAccount) setCooldownLeft(60);
         // The row is written by the server, so the share button picks it up from the next history read.
         wantLatestShare.current = true;
         setHistory((prev) => [
