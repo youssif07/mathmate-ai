@@ -145,7 +145,9 @@ const DEFAULT_COURSES: Course[] = [
 
 
 // A solve that has not answered in 75s is treated as a busy tutor: the student can retry.
-const SOLVE_TIMEOUT_MS = 100000;
+// The server caps a solve at 30 seconds, so the client stops waiting a little after that and says
+// the same thing the server would: try again. Nothing should ever spin for a minute and a half.
+const SOLVE_TIMEOUT_MS = 35000;
 const SOLVE_TIMEOUT_MARKER = '__solve_timeout__';
 
 // Turn whatever the backend or provider said into one plain sentence for the visitor.
@@ -1039,12 +1041,21 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       if (requestId !== solveRequestRef.current) return;
       if (err?.message === SOLVE_TIMEOUT_MARKER) {
         setErrorMsg(
-          'The tutor took too long to answer. Try again in a minute.'
+          lang === 'ar'
+            ? 'المسألة دي محتاجة وقت أطول من ٣٠ ثانية. دوس "حل المسألة" تاني، أو ابعت نسخة أقصر منها.'
+            : 'This one needed more than 30 seconds. Tap Solve Problem again, or paste a shorter version of the question.'
         );
       } else {
         const payload = await readInvokePayload(err);
         const detail = payload?.error ? String(payload.error) : await readInvokeError(err);
-        if (payload?.code === 'cooldown') {
+        if (payload?.code === 'timed_out') {
+          setErrorMsg(
+            lang === 'ar'
+              ? 'المسألة دي محتاجة وقت أطول من ٣٠ ثانية. دوس "حل المسألة" تاني، أو ابعت نسخة أقصر منها.'
+              : 'This one needed more than 30 seconds. Tap Solve Problem again, or paste a shorter version of the question.'
+          );
+          setCooldownLeft(0);
+        } else if (payload?.code === 'cooldown') {
           setCooldownLeft(Math.max(1, Math.round(Number(payload.retryAfter) || 60)));
           setErrorMsg(null);
         } else if (detail === SESSION_EXPIRED_MESSAGE) {
