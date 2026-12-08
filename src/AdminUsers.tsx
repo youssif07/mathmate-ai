@@ -864,6 +864,52 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                   </div>
                 ))}
                 <div>
+                  <div className="text-slate-500 mb-1">{t('Course access', 'صلاحية الكورسات')}</div>
+                  {!detail.course_access ? (
+                    <p className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-2 py-2 text-slate-500">
+                      {t(
+                        'No course access. This account cannot open any course files or lecture sheets.',
+                        'لا توجد صلاحية كورسات. الحساب ده مش قادر يفتح أي ملفات كورسات أو شيتات.',
+                      )}
+                    </p>
+                  ) : (detail.courses && detail.courses.length) ? (
+                    <ul className="space-y-1">
+                      {detail.courses.map((c: { course_id: string; code: string | null; name: string | null; university: string }) => (
+                        <li
+                          key={c.course_id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-2 py-1.5"
+                        >
+                          <span className="font-semibold truncate">
+                            {c.name || c.course_id}
+                            {c.code ? <span className="font-normal text-slate-500"> ({c.code})</span> : null}
+                          </span>
+                          <span className="shrink-0 text-slate-500">{c.university}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-2 py-2 text-slate-500">
+                      {t(
+                        'Sheets access is on, but no course is attached to this account yet.',
+                        'الصلاحية مفتوحة، بس مفيش كورس مربوط بالحساب ده لحد الآن.',
+                      )}
+                    </p>
+                  )}
+                  {detail.access_requests && detail.access_requests.length > 0 && (
+                    <div className="mt-2 space-y-1">
+                      <div className="text-slate-500">{t('University access requests', 'طلبات فتح المحتوى')}</div>
+                      {detail.access_requests.map((r: { status: string; university: string; created_at: string }, i: number) => (
+                        <div key={i} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="truncate">{r.university}</span>
+                          <span className={r.status === 'approved' ? 'text-emerald-600 font-semibold' : r.status === 'rejected' ? 'text-rose-600 font-semibold' : 'text-amber-600 font-semibold'}>
+                            {r.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div>
                   <div className="text-slate-500 mb-1">{t('Stored signup data', 'بيانات التسجيل المحفوظة')}</div>
                   <pre className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2 overflow-x-auto text-[10px] leading-4">
                     {JSON.stringify(detail.user_metadata || {}, null, 1)}
