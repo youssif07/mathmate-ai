@@ -3,17 +3,19 @@ import { Clock, Loader2, CheckCircle2, XCircle, ArrowRight, GraduationCap } from
 import { supabase, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 
 type Course = { id: string; code: string; name: string };
-type Question = { n: number; question: string };
-type Paper = { attemptId: string; courseId: string; expiresAt: string; questions: Question[]; resumed?: boolean };
+type Question = { n: number; question: string; options?: string[] };
+type Paper = { attemptId: string; courseId: string; expiresAt: string; questions: Question[]; cost?: number; balance?: number; resumed?: boolean };
 type Result = { n: number; correct: boolean; feedback: string; topic: string; topicAr?: string };
 type Grade = { score: number; total: number; results: Result[] };
 
 const storeKey = (attemptId: string) => 'mathmate.exam.' + attemptId;
 
 /**
- * Practice exam: one paper per course per day, ten questions written from that course's own
- * professor sheets, thirty minutes, graded on the server. The countdown is drawn from the server's
- * expiry time, never from a local start, so refreshing the page cannot buy extra minutes.
+ * Practice exam: five multiple-choice questions written from that course's own professor sheets,
+ * thirty minutes, graded on the server by comparing the chosen option. A paper costs five solves,
+ * charged when it is created; the balance is the only limit on how often it can be taken. The
+ * countdown is drawn from the server's expiry time, never from a local start, so refreshing the
+ * page cannot buy extra minutes.
  */
 export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const ar = lang === 'ar';
@@ -29,7 +31,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const [error, setError] = useState('');
   // The server answers in English. These are the sentences a student can actually hit, said in Arabic.
   const arError = (message: string) => {
-    if (/already had an exam/i.test(message)) return 'خدت امتحان في الكورس ده النهاردة. تقدر تعيد بكرة.';
+    if (/need \d+ more solve/i.test(message)) return 'رصيدك مش كفاية لامتحان. الامتحان بيكلّف ٥ حلول، ورصيدك بيتجدد كل يوم.';
     if (/no indexed sheets/i.test(message)) return 'الكورس ده لسه مفيش شيتات مفهرسة له، فمش ممكن نعمل منه امتحان.';
     if (/could not be written/i.test(message)) return 'مقدرناش نجهّز الأسئلة دلوقتي. جرّب تاني بعد شوية.';
     if (/session expired|sign in/i.test(message)) return 'انتهت جلستك. سجّل الدخول تاني.';
@@ -109,7 +111,15 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
     setPhase('grading');
     setError('');
     try {
-      const list = paper.questions.map((q) => ({ n: q.n, answer: (answers[q.n] || '').trim() }));
+      // A multiple-choice answer is the index of the chosen option; a paper from before the switch
+      // still sends its typed answer.
+      const list = paper.questions.map((q) => {
+        const picked = answers[q.n];
+        const mcq = Array.isArray(q.options) && q.options.length > 0;
+        return mcq
+          ? { n: q.n, choice: picked === undefined || picked === '' ? -1 : Number(picked) }
+          : { n: q.n, answer: (picked || '').trim() };
+      });
       const { error: subErr } = await db.rpc('exam_submit', { p_id: paper.attemptId, p_answers: list });
       if (subErr) throw new Error(subErr.message);
       const body = await invokeSolve({ mode: 'exam_grade', attemptId: paper.attemptId, lang: ar ? 'ar' : 'en' });
@@ -151,8 +161,8 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
             <h2 className="text-lg font-bold">{t('Practice Exam', 'امتحان تدريبي')}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {t(
-                '10 questions from your professor sheets, 30 minutes, graded on the spot. One exam per course a day, and it never uses your solves.',
-                '١٠ أسئلة من شيتات الدكتور، ٣٠ دقيقة، وتصحيح فوري. امتحان واحد لكل كورس في اليوم، ومش بياخد من حلولك.',
+                '5 multiple-choice questions from your professor sheets, 30 minutes, graded on the spot. A paper costs 5 solves from your balance, and you can take as many as your balance allows.',
+                '٥ أسئلة اختيار من متعدد من شيتات الدكتور، ٣٠ دقيقة، وتصحيح فوري. الامتحان بيكلّف ٥ حلول من رصيدك، وتقدر تمتحن قد ما رصيدك يسمح.',
               )}
             </p>
           </div>
@@ -221,18 +231,47 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
                 {t('Question', 'سؤال')} {q.n}
               </p>
               <p className="text-sm whitespace-pre-wrap mb-3 text-slate-700 dark:text-slate-200">{q.question}</p>
-              <textarea
-                rows={3}
-                className={input}
-                placeholder={t('Type your answer here', 'اكتب إجابتك هنا')}
-                value={answers[q.n] || ''}
-                disabled={phase === 'grading'}
-                onChange={(e) => {
-                  const next = { ...answers, [q.n]: e.target.value };
-                  setAnswers(next);
-                  saveAnswers(paper.attemptId, next);
-                }}
-              />
+              {Array.isArray(q.options) && q.options.length > 0 ? (
+                <div className="space-y-2">
+                  {q.options.map((opt, i) => {
+                    const chosen = answers[q.n] === String(i);
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        disabled={phase === 'grading'}
+                        onClick={() => {
+                          const next = { ...answers, [q.n]: String(i) };
+                          setAnswers(next);
+                          saveAnswers(paper.attemptId, next);
+                        }}
+                        className={
+                          'w-full flex items-start gap-2 rounded-xl border px-3 py-2 text-start text-sm ' +
+                          (chosen
+                            ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-100'
+                            : 'border-slate-300 dark:border-slate-700')
+                        }
+                      >
+                        <span className="font-semibold">{['A', 'B', 'C', 'D'][i]}</span>
+                        <span className="whitespace-pre-wrap">{opt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <textarea
+                  rows={3}
+                  className={input}
+                  placeholder={t('Type your answer here', 'اكتب إجابتك هنا')}
+                  value={answers[q.n] || ''}
+                  disabled={phase === 'grading'}
+                  onChange={(e) => {
+                    const next = { ...answers, [q.n]: e.target.value };
+                    setAnswers(next);
+                    saveAnswers(paper.attemptId, next);
+                  }}
+                />
+              )}
             </div>
           ))}
 

@@ -145,11 +145,20 @@ const verifyAnswer = (raw: string, jsonMode: boolean): { ok: boolean; reason: st
       break;
     }
   }
+  // A numeric answer is still an answer: {"finalAnswer": 5} was being read as "no final answer"
+  // because only strings were accepted, and on a question whose answer is a bare number that
+  // rejected every lane that answered correctly.
   const firstString = (obj: any, keys: string[]) => {
-    for (const k of keys) {
-      const v = obj?.[k];
+    const asText = (v: any): string => {
       if (typeof v === 'string' && v.trim()) return v.trim();
-      if (v && typeof v === 'object' && typeof v.value === 'string' && v.value.trim()) return v.value.trim();
+      if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+      if (typeof v === 'boolean') return String(v);
+      if (v && typeof v === 'object' && 'value' in v) return asText((v as any).value);
+      return '';
+    };
+    for (const k of keys) {
+      const got = asText(obj?.[k]);
+      if (got) return got;
     }
     return '';
   };
@@ -172,6 +181,11 @@ const verifyAnswer = (raw: string, jsonMode: boolean): { ok: boolean; reason: st
 };
 
 const PROVIDER_TIMEOUT_MS = 45000;
+// How long a lane that answered in the wrong shape is skipped for. This started at five minutes and
+// that was a mistake: one bad answer from every lane parked the whole chain and the site could not
+// answer at all. A minute is enough to stop the immediate repeat and short enough that a lane is
+// never out of the chain for long.
+const SHAPE_PARK_MS = 60 * 1000;
 // A lane that takes the connection and then sends nothing back is the expensive failure: it eats a
 // student's whole wait. Headers must arrive inside this window or the lane is dropped.
 const HEAD_TIMEOUT_MS = 15000;
@@ -404,7 +418,7 @@ const msUntilMonthlyReset = () => {
   return t.getTime() - now.getTime();
 };
 
-const markCooldown = async (spec: ProviderSpec, message: string) => {
+const markCooldown = async (spec: ProviderSpec, message: string, msOverride?: number) => {
   const key = serverKey();
   if (!key) return;
   // Two different limits used to be parked the same way, and that was the bug: a "try again in 10s"
@@ -449,6 +463,10 @@ const markCooldown = async (spec: ProviderSpec, message: string) => {
     }
     ms = Math.min(180000, Math.max(15000, wait));
   }
+  // A lane that answers with the wrong shape has not been rate limited; it is just bad at this
+  // question right now. Parking it briefly stops every later student from paying its round trip
+  // again, without taking a good lane out for the day.
+  if (msOverride) ms = msOverride;
   try {
     await fetchWithTimeout(COOLDOWN_URL + '?on_conflict=provider,model', {
       method: 'POST',
@@ -733,7 +751,20 @@ const buildProviderChain = async (preferredId: string, preferredModel: string, i
       }));
     // The Horde is the slowest and least private, so it only ever answers last.
     const orderedLanes = [...configured.filter((s) => s.id !== 'aihorde'), ...configured.filter((s) => s.id === 'aihorde')];
-    const usableLanes = imageOnly ? orderedLanes.filter((s) => s.kind === 'gemini') : orderedLanes;
+    const baseLanes = imageOnly ? orderedLanes.filter((s) => s.kind === 'gemini') : orderedLanes;
+    // Groq meters every model separately: 30 RPM, 8K TPM, 1,000 requests and 200,000 tokens a day
+    // each. Sending every solve to the same model first burns one bucket while two sit idle, so the
+    // leading Groq model rotates once a minute. A 429 on one model still parks only that model and
+    // the chain moves straight on to the next Groq model.
+    const rotateGroq = (lanes: ProviderSpec[]): ProviderSpec[] => {
+      const groq = lanes.filter((l) => l.id === 'groq');
+      if (groq.length < 2) return lanes;
+      const start = Math.floor(Date.now() / 60000) % groq.length;
+      const rotated = [...groq.slice(start), ...groq.slice(0, start)];
+      let i = 0;
+      return lanes.map((l) => (l.id === 'groq' ? rotated[i++] : l));
+    };
+    const usableLanes = rotateGroq(baseLanes);
     const preferredLane = usableLanes.find((p) => p.id === preferredId);
     if (!preferredLane) return usableLanes;
     return [{ ...preferredLane, model: preferredModel || preferredLane.model }, ...usableLanes.filter((p) => p !== preferredLane)];
@@ -1439,12 +1470,14 @@ Deno.serve(async (req) => {
               // the repair ask is best effort; the chain carries on either way
             }
             attempts.push({ provider: spec.label, error: 'failed verification: ' + verdict.reason });
-            console.error(`solve-math: ${spec.id}:${spec.model} rejected by verification: ${verdict.reason}`);
+            console.error(`solve-math: ${spec.id}:${spec.model} rejected by verification: ${verdict.reason} | head: ${JSON.stringify(text.slice(0, 240))}`);
+            await markCooldown(spec, 'wrong answer shape: ' + verdict.reason, SHAPE_PARK_MS);
             continue;
           }
           if (!verdict.ok) {
             attempts.push({ provider: spec.label, error: 'failed verification: ' + verdict.reason });
-            console.error(`solve-math: ${spec.id}:${spec.model} rejected by verification: ${verdict.reason}`);
+            console.error(`solve-math: ${spec.id}:${spec.model} rejected by verification: ${verdict.reason} | head: ${JSON.stringify(text.slice(0, 240))}`);
+            await markCooldown(spec, 'wrong answer shape: ' + verdict.reason, SHAPE_PARK_MS);
             continue;
           }
           console.log(`solve-math: answered by ${spec.id}:${spec.model}`);
@@ -1767,9 +1800,10 @@ Return ONLY valid JSON:
       }
     }
 
-    // 2a-e. Practice exams. The paper is written here, never in the browser, and the reference
-    // answers never leave the server. One exam per course per day on its own allowance, and no
-    // solve credit is ever touched by this path.
+    // 2a-e. Practice exams. The paper is written here, never in the browser, and the answer key
+    // never leaves the server. A paper is five multiple-choice questions and costs five solves,
+    // charged in one atomic row lock when the paper is created. The balance is the only limit: no
+    // daily cap, no per-course cap. Grading compares the chosen option, with no model call at all.
     if (body.mode === 'exam_paper' || body.mode === 'exam_grade') {
       const examBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
       const examUser = await authUser(examBearer);
@@ -1791,6 +1825,22 @@ Return ONLY valid JSON:
         return await res.json();
       };
       const asArray = (v: any) => (Array.isArray(v) ? v : v ? [v] : []);
+      // A paper is five multiple-choice questions and costs five solves, charged when it is created.
+      const EXAM_COST = 5;
+      const EXAM_QUESTIONS = 5;
+      const insufficient = (have: number) => {
+        const short = Math.max(1, EXAM_COST - have);
+        return jsonResponse({
+          error:
+            examLang === 'ar'
+              ? `ناقصك ${short} حل عشان تبدأ الامتحان. الامتحان بيكلّف ${EXAM_COST} حلول ومعاك ${have}. رصيدك بيتجدد كل يوم، وتقدر تزوّده بكود برومو من لوحة التحكم.`
+              : `You need ${short} more solve${short === 1 ? '' : 's'} to start an exam. A paper costs ${EXAM_COST} solves and you have ${have}. Your balance refills every day, and a promo code from the dashboard adds to it.`,
+          code: 'exam_insufficient',
+          cost: EXAM_COST,
+          balance: have,
+          shortfall: short,
+        });
+      };
 
       if (body.mode === 'exam_paper') {
         const courseId = String(body.courseId || '').trim();
@@ -1821,6 +1871,17 @@ Return ONLY valid JSON:
             });
           }
         }
+        // The balance is the only limit on how often an exam can be taken: there is no daily cap and
+        // no per-course cap. The check comes before the paper is written, so a student who cannot pay
+        // never spends a model call. A professor or an admin is not rationed, so their paper is free.
+        let cost = EXAM_COST;
+        try {
+          const who = await checkUsage(examUser);
+          if (who?.role === 'professor' || who?.role === 'admin') cost = 0;
+          else if (typeof who?.balance === 'number' && who.balance < EXAM_COST) return insufficient(who.balance);
+        } catch (_e) {
+          // a failed balance read is not a refusal: the atomic charge below is the real gate
+        }
         const sheets = asArray(await rpcAs('exam_sheet_context', { p_course: courseId, p_limit: 10 }, false));
         if (!sheets.length) {
           return jsonResponse(
@@ -1831,86 +1892,110 @@ Return ONLY valid JSON:
         const material = sheets
           .map((sh: any, i: number) => `--- Sheet ${i + 1}: ${sh.title || 'lecture sheet'}\n${String(sh.body || '').slice(0, 1200)}`)
           .join('\n\n');
-        const prompt = `You are a university mathematics professor writing a practice exam for your own course.
+        const prompt = `You are a university mathematics professor writing a multiple-choice practice exam for your own course.
 
 Use ONLY the lecture sheet excerpts below. Every question must be answerable from this material, in the notation and method used there. If the material covers only part of a topic, stay inside what it covers.
 
 ${material}
 
-Write 10 exam questions, in the order the course would teach them, going from straightforward to harder.
+Write exactly 5 questions, in the order the course would teach them, going from straightforward to harder.
 
 Rules:
-- Each question must be solvable on paper in about two minutes and must have a definite answer.
-- Write the question plainly, with no hint about the method.
-- Give a short reference answer: the final result, and the key step if the result alone is not enough to grade by.
+- Each question must be solvable on paper in about a minute and must have one definite answer.
+- Four options per question, and exactly one of them is correct.
+- The three wrong options must be the answers a student gets from common mistakes (a sign slip, a dropped constant, a swapped factor), never random numbers.
+- Keep every option short: an expression or a short phrase, never a sentence.
+- Write mathematics in plain notation, the way the sheets write it: no LaTeX commands, no dollar signs, no backslashes.
+- Never use "all of the above", "none of the above" or "both A and B".
 - Give each question a topic of 1 to 4 words in English, reusing the same wording when two questions are on the same topic.
-- No multiple choice. No "explain" questions that cannot be graded against a reference answer.
 
-Return ONLY this plain-text format, one block per question, numbered 1 to 10, and nothing else:
+Return ONLY this plain-text format, one block per question, numbered 1 to 5, and nothing else:
 
 Q1: the question
-A1: the reference answer, under 25 words
+O1: first option
+O2: second option
+O3: third option
+O4: fourth option
+C1: the number of the correct option, 1 to 4
 T1: the topic in English, 1 to 4 words
 TA1: the same topic in Egyptian colloquial Arabic, 1 to 4 words
 
 Q2: the question
-A2: the reference answer, under 25 words
+O1: first option
+O2: second option
+O3: third option
+O4: fourth option
+C2: the number of the correct option, 1 to 4
 T2: the topic in English, 1 to 4 words
 TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
 
-... and so on up to Q10.`;
+... and so on up to Q5.`;
 
-        // A model that rambles past its token budget comes back as broken JSON, so the paper is
-        // asked for twice: the second time with a compact-answer instruction. Only a paper that is
-        // still short after both tries is refused.
-        const writePaper = async (compact: boolean) => {
-          const ask = compact
-            ? prompt +
-              '\n\nIMPORTANT: keep every reference answer under 15 words and write exactly ten blocks, Q1 to Q10, with no other text.'
-            : prompt;
-          const out = await runChain(ask, [{ text: ask }], false, requestedModel, false);
-          if (!out.text) return { questions: [] as any[], failed: out };
-          // The Q/A/T block form is what the model is asked for, because small models break JSON on
-          // sheet material full of symbols and quotes. A model that answers in JSON anyway is still read.
-          const fromBlocks: any[] = [];
-          const blockRe = /Q\s*(\d+)\s*:\s*([\s\S]*?)(?=\n\s*A\s*\d+\s*:)/g;
+        // One reader for both shapes a model returns: the O/C block form asked for above, and JSON from
+        // a model that ignores the format. A block is only accepted when it has four distinct options
+        // and a marked correct one, so a half-written question never reaches a student.
+        const parseMcq = (text: string) => {
+          const out: any[] = [];
+          const blockRe = /Q\s*(\d+)\s*:\s*([\s\S]*?)(?=\n\s*O\s*1\s*:)/g;
           let bm: RegExpExecArray | null;
-          while ((bm = blockRe.exec(out.text))) {
+          while ((bm = blockRe.exec(text))) {
             const question = String(bm[2] || '').trim();
-            const rest = out.text.slice(blockRe.lastIndex);
-            const am = rest.match(/A\s*\d+\s*:\s*([\s\S]*?)(?=\n\s*(?:T\s*\d+\s*:|Q\s*\d+\s*:)|$)/);
-            const tm = rest.match(/T\s*\d+\s*:\s*([^\n]*)/);
-            const tam = rest.match(/TA\s*\d+\s*:\s*([^\n]*)/);
-            const answer = String(am?.[1] || '').trim();
-            if (!question || !answer) continue;
-            fromBlocks.push({
-              n: fromBlocks.length + 1,
+            const seg = text.slice(blockRe.lastIndex).split(/\n\s*Q\s*\d+\s*:/)[0];
+            const opts: string[] = [];
+            for (let i = 1; i <= 4; i++) {
+              const m = seg.match(new RegExp('(?:^|\\n)\\s*O\\s*' + i + '\\s*:\\s*([^\\n]*)'));
+              opts.push(String(m?.[1] || '').trim().slice(0, 300));
+            }
+            const cm = seg.match(/(?:^|\n)\s*C\s*\d+\s*:\s*([1-4])/);
+            const tm = seg.match(/(?:^|\n)\s*T\s*\d+\s*:\s*([^\n]*)/);
+            const tam = seg.match(/(?:^|\n)\s*TA\s*\d+\s*:\s*([^\n]*)/);
+            const correct = Number(cm?.[1] || 0);
+            if (!question) continue;
+            if (opts.some((o) => !o)) continue;
+            if (new Set(opts.map((o) => o.toLowerCase())).size < 4) continue;
+            if (!(correct >= 1 && correct <= 4)) continue;
+            out.push({
+              n: out.length + 1,
               question: question.slice(0, 1200),
-              answer: answer.slice(0, 1200),
+              options: opts,
+              correct: correct - 1,
               topic: String(tm?.[1] || 'General').trim().slice(0, 60) || 'General',
               topicAr: String(tam?.[1] || '').trim().slice(0, 60),
             });
-            if (fromBlocks.length >= 10) break;
+            if (out.length >= EXAM_QUESTIONS) break;
           }
-          let qs = fromBlocks;
-          if (qs.length < 3) {
-            let pa: any = null;
-            try {
-              pa = parseJsonBlock(out.text);
-            } catch (_e) {
-              pa = null;
-            }
-            qs = (Array.isArray(pa?.questions) ? pa.questions : [])
-              .slice(0, 10)
-              .map((q: any, i: number) => ({
+          if (out.length) return out;
+          let pa: any = null;
+          try {
+            pa = parseJsonBlock(text);
+          } catch (_e) {
+            pa = null;
+          }
+          return (Array.isArray(pa?.questions) ? pa.questions : [])
+            .map((q: any, i: number) => {
+              const options = (Array.isArray(q?.options) ? q.options : []).map((o: any) => String(o ?? '').trim().slice(0, 300));
+              const correct = Number(q?.correct);
+              return {
                 n: i + 1,
                 question: String(q?.question || '').slice(0, 1200),
-                answer: String(q?.answer || '').slice(0, 1200),
+                options,
+                correct: Number.isFinite(correct) ? correct : -1,
                 topic: String(q?.topic || 'General').slice(0, 60),
-              }))
-              .filter((q: any) => q.question && q.answer);
-          }
-          return { questions: qs, failed: null as any };
+                topicAr: String(q?.topicAr || '').slice(0, 60),
+              };
+            })
+            .filter((q: any) => q.question && q.options.length === 4 && q.options.every(Boolean) && q.correct >= 0 && q.correct <= 3)
+            .slice(0, EXAM_QUESTIONS);
+        };
+
+        const writePaper = async (compact: boolean) => {
+          const ask = compact
+            ? prompt +
+              '\n\nIMPORTANT: exactly five blocks, Q1 to Q5, each with O1 to O4, a C line, a T line and a TA line, and no other text.'
+            : prompt;
+          const out = await runChain(ask, [{ text: ask }], false, requestedModel, false);
+          if (!out.text) return { questions: [] as any[], failed: out };
+          return { questions: parseMcq(out.text), failed: null as any };
         };
         let paper = await writePaper(false);
         if (paper.failed && !paper.questions.length) {
@@ -1918,25 +2003,47 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
           paper = await writePaper(false);
           if (paper.failed && !paper.questions.length) return chainError(paper.failed.attempts, paper.failed.configured);
         }
-        if (paper.questions.length < 10) {
+        if (paper.questions.length < EXAM_QUESTIONS) {
           const retry = await writePaper(true);
           if (retry.questions.length > paper.questions.length) paper = retry;
         }
         const questions = paper.questions;
-        if (questions.length < 3) {
+        // A short paper is refused rather than sold: the student is charged for five questions or for
+        // nothing at all.
+        if (questions.length < EXAM_QUESTIONS) {
           return jsonResponse(
             { error: 'The exam could not be written from this course sheets. Try again in a moment.', code: 'exam_no_questions' },
             502,
           );
         }
-        const created = asArray(
-          await rpcAs('exam_create', { p_user: examUser.id, p_course: courseId, p_questions: questions, p_minutes: 30 }, true),
-        )[0];
+        // The charge and the attempt row are one statement, so the balance can never be spent twice
+        // and a paper is never handed out without the solves leaving the account.
+        let created: any = null;
+        try {
+          created = asArray(
+            await rpcAs(
+              'exam_create_charged',
+              { p_user: examUser.id, p_course: courseId, p_questions: questions, p_minutes: 30, p_cost: cost },
+              true,
+            ),
+          )[0];
+        } catch (e) {
+          return jsonResponse(
+            { error: 'Could not start the exam right now.', code: 'exam_charge', detail: String((e as Error)?.message || e) },
+            502,
+          );
+        }
+        if (!created?.attempt_id) {
+          // The balance moved between the check and the charge: the atomic call is the authority.
+          return insufficient(typeof created?.balance === 'number' ? created.balance : 0);
+        }
         return jsonResponse({
-          attemptId: created?.attempt_id,
+          attemptId: created.attempt_id,
           courseId,
-          expiresAt: created?.expires_at,
-          questions: questions.map((q: any) => ({ n: q.n, question: q.question })),
+          expiresAt: created.expires_at,
+          cost,
+          balance: created.balance,
+          questions: questions.map((q: any) => ({ n: q.n, question: q.question, options: q.options })),
         });
       }
 
@@ -1950,6 +2057,43 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
       );
       const answerFor = (n: number) =>
         String(ans.find((a: any) => Number(a?.n) === n)?.answer ?? '').slice(0, 2000);
+      // A multiple-choice paper is graded here by comparing the chosen option with the key that never
+      // left the server: no model call, so it is instant, free, and cannot pick up a stray LaTeX
+      // command. A paper written before this switch has no options and falls through to the model
+      // grader below.
+      const isMcq =
+        qs.length > 0 &&
+        qs.every((q: any) => Array.isArray(q?.options) && q.options.length === 4 && Number.isFinite(Number(q?.correct)));
+      if (isMcq) {
+        const letters = examLang === 'ar' ? ['أ', 'ب', 'ج', 'د'] : ['A', 'B', 'C', 'D'];
+        const choiceFor = (n: number) => {
+          const got = ans.find((a: any) => Number(a?.n) === n) as any;
+          const c = Number(got?.choice);
+          return Number.isFinite(c) ? c : -1;
+        };
+        const results = qs.map((q: any) => {
+          const right = Number(q.correct);
+          const ok = choiceFor(Number(q.n)) === right;
+          const shown = String(q.options?.[right] ?? '');
+          const feedback = ok
+            ? examLang === 'ar'
+              ? 'إجابة صح.'
+              : 'Correct.'
+            : examLang === 'ar'
+              ? `الإجابة الصح هي (${letters[right]}) ${shown}.`
+              : `The correct answer is (${letters[right]}) ${shown}.`;
+          return {
+            n: Number(q.n),
+            correct: ok,
+            feedback: feedback.slice(0, 400),
+            topic: String(q.topic || 'General').slice(0, 60),
+            topicAr: String(q.topicAr || '').slice(0, 60),
+          };
+        });
+        const score = results.filter((r) => r.correct).length;
+        await rpcAs('exam_save_grade', { p_id: attemptId, p_user: examUser.id, p_results: results, p_score: score }, true);
+        return jsonResponse({ score, total: results.length, results });
+      }
       const paper = qs
         .map(
           (q: any) =>
@@ -2351,15 +2495,32 @@ Return ONLY valid JSON:
       }
     }
     if (user) try {
+      // One switch for a solve block: profiles.solve_block_until. NULL means not blocked, the
+      // database's infinity means blocked until an administrator lifts it, and anything else is
+      // the moment the block ends. The old boolean is no longer read anywhere.
       const pRes = await fetchWithTimeout(
-        SUPABASE_URL_ENV + '/rest/v1/profiles?select=banned&user_id=eq.' + encodeURIComponent(user.id) + '&limit=1',
+        SUPABASE_URL_ENV + '/rest/v1/profiles?select=solve_block_until&user_id=eq.' + encodeURIComponent(user.id) + '&limit=1',
         { headers: serverHeaders() },
         4000,
       );
       if (pRes.ok) {
         const rows = await pRes.json().catch(() => []);
-        if (Array.isArray(rows) && rows.length && rows[0].banned) {
-          return jsonResponse({ error: 'This account is suspended. Contact the administrator.', code: 'account_banned' }, 403);
+        const rawUntil = Array.isArray(rows) && rows.length ? rows[0].solve_block_until : null;
+        const untilText = rawUntil == null ? '' : String(rawUntil);
+        const forever = untilText === 'infinity';
+        const untilMs = forever ? Number.POSITIVE_INFINITY : untilText ? new Date(untilText).getTime() : NaN;
+        if (forever || (Number.isFinite(untilMs) && Date.now() < untilMs)) {
+          return jsonResponse(
+            {
+              error: forever
+                ? 'Solving is unavailable until the administrator lifts it.'
+                : 'Solving is unavailable until ' + new Date(untilMs).toISOString().replace('.000Z', 'Z') + '.',
+              code: 'account_banned',
+              until: forever ? null : untilText,
+              indefinite: forever,
+            },
+            403,
+          );
         }
       }
     } catch (_e) {
