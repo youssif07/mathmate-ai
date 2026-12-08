@@ -12,9 +12,20 @@ const shareToken = (String(window.location.hash || '').match(/^#\/s\/([A-Za-z0-9
 // development never serves stale files. It caches the built assets and keeps pages network-first.
 if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {
-      // A failed registration only means no offline shell; the site works exactly as before.
-    });
+    // updateViaCache: 'none' so a new sw.js is never taken from the HTTP cache.
+    navigator.serviceWorker
+      .register('sw.js', { scope: './', updateViaCache: 'none' })
+      .catch(() => {
+        // A failed registration only means no offline shell; the site works exactly as before.
+      });
+  });
+  // When a new worker takes over, the page is still running the old code until it reloads. Reload
+  // once, so a phone that already has an old bundle picks up the new one on its next visit.
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    window.location.reload();
   });
 }
 
