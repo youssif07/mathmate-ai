@@ -80,6 +80,9 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
     setPhase('writing');
     try {
       const body = await invokeSolve({ mode: 'exam_paper', courseId });
+      // A refusal ("you already had an exam in this course today") comes back as a normal answer
+      // with an error sentence in it, not as a failed request, so it has to be read here.
+      if (body && body.error) throw new Error(String(body.error));
       const p = body as Paper;
       if (!p || !p.attemptId || !Array.isArray(p.questions)) throw new Error(t('The exam did not come back. Try again.', 'الامتحان مجاش. جرّب تاني.'));
       setPaper(p);
@@ -110,6 +113,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       const { error: subErr } = await db.rpc('exam_submit', { p_id: paper.attemptId, p_answers: list });
       if (subErr) throw new Error(subErr.message);
       const body = await invokeSolve({ mode: 'exam_grade', attemptId: paper.attemptId });
+      if (body && body.error) throw new Error(String(body.error));
       setGrade(body as Grade);
       setPhase('done');
       try {
