@@ -16,6 +16,8 @@ type Thread = {
   i_am_professor: boolean;
   request_id: string | null;
   request_status: string | null;
+  kind: string | null;
+  subject: string | null;
 };
 
 type Msg = {
@@ -299,6 +301,9 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
         ? ar ? 'دكتور' : 'Professor'
         : ar ? 'طالب' : 'Student';
   const professors = people.filter((p) => p.role === 'professor');
+  // The open conversation, so the panel can show a support ticket's subject above the messages.
+  const openRow = threads.find((t) => t.id === openId) || null;
+  const isSupport = openRow?.kind === 'support';
   const others = people.filter((p) => p.role !== 'professor');
 
   return (
@@ -453,11 +458,17 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold truncate flex items-center gap-1.5">
                   {t.unread && <span className="w-1.5 h-1.5 rounded-full bg-indigo-600" />}
-                  {label(t)}
+                  {t.kind === 'support' && (
+                    <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                      {ar ? 'دعم' : 'SUPPORT'}
+                    </span>
+                  )}
+                  <span className="truncate">{t.kind === 'support' && t.subject ? t.subject : label(t)}</span>
                 </span>
                 <span className="text-[10px] text-slate-400 shrink-0">{when(t.updated_at, ar)}</span>
               </div>
               <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                {t.kind === 'support' && staff ? `${label(t)} · ` : ''}
                 {t.last_body || t.last_attachment || (ar ? 'مرفق' : 'attachment')}
               </div>
             </button>
@@ -473,6 +484,19 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
           )}
           {openId && (
             <>
+              {isSupport && (
+                <div className="mb-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3 py-2">
+                  <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                    {ar ? 'تذكرة دعم' : 'SUPPORT TICKET'}
+                  </div>
+                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {openRow?.subject || (ar ? 'بدون عنوان' : 'No subject')}
+                  </div>
+                  <div className="text-[11px] text-amber-900 dark:text-amber-200">
+                    {staff ? label(openRow as Thread) : ar ? 'فريق MathMate' : 'MathMate Team'}
+                  </div>
+                </div>
+              )}
               {staff && threads.find((t) => t.id === openId)?.request_status === 'pending' && (
                 <div className="mb-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 space-y-2">
                   <div className="text-xs font-bold text-amber-800 dark:text-amber-300">

@@ -32,6 +32,7 @@ import {
   X,
   Inbox as InboxIcon,
   History as HistoryIcon,
+  LifeBuoy,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { CREDIT } from './credit';
@@ -45,6 +46,7 @@ import KnowledgeBase from './KnowledgeBase';
 import CourseFiles from './CourseFiles';
 import AskProfessor from './AskProfessor';
 import Inbox from './Inbox';
+import Support from './Support';
 import Universities from './Universities';
 import ModelStatus from './ModelStatus';
 
@@ -309,8 +311,8 @@ const ArMathBlock = ({ tex, depth = 0 }: { tex: string; depth?: number }) => {
   );
 };
 
-type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'inbox' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
-const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'inbox', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
+type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'inbox' | 'support' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
+const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'inbox', 'support', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
@@ -1414,6 +1416,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'history', icon: HistoryIcon, labelEn: 'Solution History', labelAr: 'سجل الحلول' },
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
               { id: 'inbox', icon: InboxIcon, labelEn: 'Inbox', labelAr: 'الرسائل' },
+              { id: 'support', icon: LifeBuoy, labelEn: 'Help & Support', labelAr: 'المساعدة والدعم' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
               { id: 'users', icon: Users, labelEn: 'Users', labelAr: 'المستخدمون' },
               { id: 'admins', icon: ShieldCheck, labelEn: 'Admins', labelAr: 'المشرفون' },
@@ -2576,6 +2579,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           </div>
         )}
 
+        {activeTab === 'support' && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
+            <Support lang={lang} onOpenInbox={() => setActiveTab('inbox')} />
+          </div>
+        )}
+
         {activeTab === 'users' && isAdmin && <AdminUsers role={role} lang={lang} />}
         {activeTab === 'admins' && isOwner && <AdminAdmins />}
         {activeTab === 'promos' && isOwner && <PromoCodes />}
@@ -2774,6 +2783,16 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           >
             {lang === 'ar' ? 'سياسة الخصوصية' : 'Privacy Policy'}
           </a>
+          {' · '}
+          <button
+            onClick={() => {
+              setActiveTab('support');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="underline hover:text-slate-700 dark:hover:text-slate-200"
+          >
+            {lang === 'ar' ? 'المساعدة والدعم' : 'Help & Support'}
+          </button>
         </footer>
       </main>
     </div>
