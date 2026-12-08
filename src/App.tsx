@@ -32,6 +32,7 @@ import {
   Inbox as InboxIcon,
   History as HistoryIcon,
   LifeBuoy,
+  GraduationCap,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { CREDIT } from './credit';
@@ -49,6 +50,7 @@ const AskProfessor = lazy(() => import('./AskProfessor'));
 const Inbox = lazy(() => import('./Inbox'));
 const Support = lazy(() => import('./Support'));
 const WeakTopics = lazy(() => import('./WeakTopics'));
+const Exam = lazy(() => import('./Exam'));
 const Universities = lazy(() => import('./Universities'));
 const ModelStatus = lazy(() => import('./ModelStatus'));
 
@@ -318,8 +320,8 @@ const ArMathBlock = ({ tex, depth = 0 }: { tex: string; depth?: number }) => {
   );
 };
 
-type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'inbox' | 'support' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
-const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'inbox', 'support', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
+type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'exam' | 'inbox' | 'support' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
+const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'exam', 'inbox', 'support', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
@@ -1423,6 +1425,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'solver', icon: Calculator, labelEn: 'AI Math Solver', labelAr: 'حلّال المسائل الذكي' },
               { id: 'history', icon: HistoryIcon, labelEn: 'Solution History', labelAr: 'سجل الحلول' },
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
+              { id: 'exam', icon: GraduationCap, labelEn: 'Practice Exam', labelAr: 'امتحان تدريبي' },
               { id: 'inbox', icon: InboxIcon, labelEn: 'Inbox', labelAr: 'الرسائل' },
               { id: 'support', icon: LifeBuoy, labelEn: 'Help & Support', labelAr: 'المساعدة والدعم' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
@@ -2575,6 +2578,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               courseOptions={coursesForView.map((c) => ({ id: c.id, code: c.code, name: c.name }))}
             />
           </div>
+        )}
+
+        {activeTab === 'exam' && (
+          <Suspense fallback={null}>
+            <Exam lang={lang} />
+          </Suspense>
         )}
 
         {activeTab === 'history' && (

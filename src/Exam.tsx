@@ -1,0 +1,294 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, Loader2, CheckCircle2, XCircle, ArrowRight, GraduationCap } from 'lucide-react';
+import { supabase, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
+
+type Course = { id: string; code: string; name: string };
+type Question = { n: number; question: string };
+type Paper = { attemptId: string; courseId: string; expiresAt: string; questions: Question[]; resumed?: boolean };
+type Result = { n: number; correct: boolean; feedback: string; topic: string };
+type Grade = { score: number; total: number; results: Result[] };
+
+const storeKey = (attemptId: string) => 'mathmate.exam.' + attemptId;
+
+/**
+ * Practice exam: one paper per course per day, ten questions written from that course's own
+ * professor sheets, thirty minutes, graded on the server. The countdown is drawn from the server's
+ * expiry time, never from a local start, so refreshing the page cannot buy extra minutes.
+ */
+export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
+  const ar = lang === 'ar';
+  const db = supabase as NonNullable<typeof supabase>;
+  const t = (en: string, arText: string) => (ar ? arText : en);
+
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [courseId, setCourseId] = useState('');
+  const [paper, setPaper] = useState<Paper | null>(null);
+  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [grade, setGrade] = useState<Grade | null>(null);
+  const [phase, setPhase] = useState<'pick' | 'writing' | 'taking' | 'grading' | 'done'>('pick');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    if (!supabase) return;
+    (async () => {
+      const { data } = await db.from('courses').select('id, code, name').order('code', { ascending: true });
+      const list = ((data || []) as Course[]) ?? [];
+      setCourses(list);
+      setCourseId((prev) => prev || list[0]?.id || '');
+    })();
+  }, [db]);
+
+  // One tick a second while a paper is open; the number shown is always server expiry minus now.
+  useEffect(() => {
+    if (phase !== 'taking') return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [phase]);
+
+  const remaining = paper ? Math.max(0, Math.floor((Date.parse(paper.expiresAt) - now) / 1000)) : 0;
+  const clock = useMemo(() => {
+    const m = Math.floor(remaining / 60);
+    const s = remaining % 60;
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }, [remaining]);
+
+  const saveAnswers = useCallback((attemptId: string, next: Record<number, string>) => {
+    try {
+      window.localStorage.setItem(storeKey(attemptId), JSON.stringify(next));
+    } catch (_e) {
+      // a full storage quota only costs the restore after a refresh, never the exam itself
+    }
+  }, []);
+
+  const start = async () => {
+    setError('');
+    setNotice('');
+    setGrade(null);
+    setPhase('writing');
+    try {
+      const body = await invokeSolve({ mode: 'exam_paper', courseId });
+      const p = body as Paper;
+      if (!p || !p.attemptId || !Array.isArray(p.questions)) throw new Error(t('The exam did not come back. Try again.', 'الامتحان مجاش. جرّب تاني.'));
+      setPaper(p);
+      let restored: Record<number, string> = {};
+      try {
+        restored = JSON.parse(window.localStorage.getItem(storeKey(p.attemptId)) || '{}');
+      } catch (_e) {
+        restored = {};
+      }
+      setAnswers(restored);
+      setNow(Date.now());
+      setPhase('taking');
+      if (p.resumed) setNotice(t('You had a paper running, so we put you back in it.', 'كان عندك امتحان شغال، رجّعناك له.'));
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message === SESSION_EXPIRED_MESSAGE ? t('Your session expired. Sign in again.', 'انتهت جلستك. سجّل الدخول تاني.') : message);
+      setPhase('pick');
+    }
+  };
+
+  const submit = useCallback(async () => {
+    if (!paper || submitting.current) return;
+    submitting.current = true;
+    setPhase('grading');
+    setError('');
+    try {
+      const list = paper.questions.map((q) => ({ n: q.n, answer: (answers[q.n] || '').trim() }));
+      const { error: subErr } = await db.rpc('exam_submit', { p_id: paper.attemptId, p_answers: list });
+      if (subErr) throw new Error(subErr.message);
+      const body = await invokeSolve({ mode: 'exam_grade', attemptId: paper.attemptId });
+      setGrade(body as Grade);
+      setPhase('done');
+      try {
+        window.localStorage.removeItem(storeKey(paper.attemptId));
+      } catch (_e) {
+        // nothing to clean
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setPhase('taking');
+    } finally {
+      submitting.current = false;
+    }
+  }, [answers, db, paper, t]);
+
+  // Running out of time submits what is written instead of throwing the paper away.
+  useEffect(() => {
+    if (phase === 'taking' && paper && remaining === 0) void submit();
+  }, [phase, paper, remaining, submit]);
+
+  const card = 'rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6';
+  const label = 'block text-sm font-semibold mb-2';
+  const input =
+    'w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
+
+  return (
+    <div className="space-y-4 max-w-3xl">
+      <div className={card}>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
+            <GraduationCap className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold">{t('Practice Exam', 'امتحان تدريبي')}</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t(
+                '10 questions from your professor sheets, 30 minutes, graded on the spot. One exam per course a day, and it never uses your solves.',
+                '١٠ أسئلة من شيتات الدكتور، ٣٠ دقيقة، وتصحيح فوري. امتحان واحد لكل كورس في اليوم، ومش بياخد من حلولك.',
+              )}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {phase === 'pick' && (
+        <div className={card}>
+          <label className={label} htmlFor="exam-course">
+            {t('Which course?', 'أنهي كورس؟')}
+          </label>
+          <select
+            id="exam-course"
+            className={input}
+            value={courseId}
+            onChange={(e) => setCourseId(e.target.value)}
+          >
+            {courses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.code} — {c.name}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={() => void start()}
+            disabled={!courseId}
+            className="mt-4 w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {t('Start the exam', 'ابدأ الامتحان')}
+            <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+          </button>
+        </div>
+      )}
+
+      {phase === 'writing' && (
+        <div className={card + ' flex items-center gap-3 text-sm text-slate-600 dark:text-slate-300'}>
+          <Loader2 className="w-4 h-4 animate-spin" />
+          {t('Writing the paper from your course sheets…', 'بنجهّز الأسئلة من شيتات الكورس…')}
+        </div>
+      )}
+
+      {notice && phase === 'taking' && (
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
+          {notice}
+        </div>
+      )}
+
+      {(phase === 'taking' || phase === 'grading') && paper && (
+        <div className="space-y-4">
+          <div className={card + ' flex items-center justify-between sticky top-2 z-10'}>
+            <div className="text-sm font-semibold">
+              {t('Time left', 'الوقت الباقي')}
+              <span className={'ms-2 tabular-nums ' + (remaining < 300 ? 'text-rose-600' : 'text-indigo-600 dark:text-indigo-400')}>
+                {clock}
+              </span>
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+              <Clock className="w-3.5 h-3.5" />
+              {t('Auto-submits at zero', 'بيتسلّم لوحده عند الصفر')}
+            </div>
+          </div>
+
+          {paper.questions.map((q) => (
+            <div key={q.n} className={card}>
+              <p className="text-sm font-semibold mb-1">
+                {t('Question', 'سؤال')} {q.n}
+              </p>
+              <p className="text-sm whitespace-pre-wrap mb-3 text-slate-700 dark:text-slate-200">{q.question}</p>
+              <textarea
+                rows={3}
+                className={input}
+                placeholder={t('Type your answer here', 'اكتب إجابتك هنا')}
+                value={answers[q.n] || ''}
+                disabled={phase === 'grading'}
+                onChange={(e) => {
+                  const next = { ...answers, [q.n]: e.target.value };
+                  setAnswers(next);
+                  saveAnswers(paper.attemptId, next);
+                }}
+              />
+            </div>
+          ))}
+
+          <button
+            onClick={() => void submit()}
+            disabled={phase === 'grading'}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white disabled:opacity-60"
+          >
+            {phase === 'grading' ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                {t('Grading your answers…', 'بنصحّح إجاباتك…')}
+              </>
+            ) : (
+              t('Submit the exam', 'سلّم الامتحان')
+            )}
+          </button>
+        </div>
+      )}
+
+      {phase === 'done' && grade && (
+        <div className="space-y-4">
+          <div className={card}>
+            <p className="text-sm text-slate-500 dark:text-slate-400">{t('Your score', 'نتيجتك')}</p>
+            <p className="text-3xl font-bold mt-1">
+              {grade.score} / {grade.total}
+            </p>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              {t(
+                'Saved in your account. The topics you missed feed your weak-topics report.',
+                'محفوظة في حسابك. المواضيع اللي غلطت فيها بتدخل تقرير نقاط الضعف.',
+              )}
+            </p>
+          </div>
+          {grade.results.map((r) => (
+            <div key={r.n} className={card}>
+              <div className="flex items-center gap-2 mb-1">
+                {r.correct ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <XCircle className="w-4 h-4 text-rose-600" />
+                )}
+                <span className="text-sm font-semibold">
+                  {t('Question', 'سؤال')} {r.n}
+                </span>
+                <span className="text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-300">
+                  {r.topic}
+                </span>
+              </div>
+              <p className="text-sm text-slate-700 dark:text-slate-200">{r.feedback}</p>
+            </div>
+          ))}
+          <button
+            onClick={() => {
+              setPhase('pick');
+              setPaper(null);
+              setGrade(null);
+              setAnswers({});
+            }}
+            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold"
+          >
+            {t('Back to the exam page', 'رجوع لصفحة الامتحان')}
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-800 dark:text-rose-200">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
