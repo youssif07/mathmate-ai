@@ -63,6 +63,14 @@ const when = (iso: string, ar: boolean) => {
   return d.toLocaleDateString(ar ? 'ar-EG' : 'en-GB', { day: 'numeric', month: 'short' });
 };
 
+// NULL means not blocked and "infinity" means until it is lifted, matching what the database stores.
+const activeBlock = (v: string | null | undefined) =>
+  v && (v === 'infinity' || new Date(v).getTime() > Date.now()) ? v : null;
+const untilText = (v: string, ar: boolean) =>
+  v === 'infinity'
+    ? ar ? 'لحد ما ترفعه' : 'until you lift it'
+    : new Date(v).toLocaleString(ar ? 'ar-EG' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
 const friendly = (raw: string, ar: boolean) => {
   const r = (raw || '').toLowerCase();
   if (r.includes('write a message')) return ar ? 'اكتب رسالة أولاً.' : 'Write a message first.';
@@ -71,6 +79,10 @@ const friendly = (raw: string, ar: boolean) => {
   if (r.includes('no such thread')) return ar ? 'هذه المحادثة لم تعد موجودة.' : 'That thread no longer exists.';
   if (r.includes('no such user')) return ar ? 'هذا المستخدم غير موجود.' : 'That user does not exist.';
   if (r.includes('not signed in')) return ar ? 'سجّل الدخول أولاً.' : 'Sign in first.';
+  if (r.includes('not authorized')) return ar ? 'مش مسموح لك بالإجراء ده.' : 'You are not allowed to do that.';
+  if (r.includes('no such ticket')) return ar ? 'التذكرة دي مش موجودة.' : 'That ticket does not exist.';
+  if (r.includes('at or above your own role')) return ar ? 'مش ممكن تحظر حساب بصلاحية زيك أو أعلى.' : 'You cannot block an account at or above your own role.';
+  if (r.includes('support_blocked')) return ar ? 'الدعم متوقف لهذا الطالب.' : 'Support is blocked for this student.';
   return raw;
 };
 
@@ -91,6 +103,11 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   const openThreadRef = useRef<(id: string) => void>(() => {});
   const [live, setLive] = useState(false);
   const [err, setErr] = useState('');
+  // Block state for the student on each ticket, so a blocked account is visible in the list and the
+  // control inside the ticket opens on the current state instead of guessing.
+  const [blocks, setBlocks] = useState<Record<string, { support: string | null; solve: string | null }>>({});
+  const [blockTarget, setBlockTarget] = useState<'support' | 'solve' | 'both'>('support');
+  const [blockDuration, setBlockDuration] = useState<'1h' | '24h' | '7d' | '30d' | 'forever'>('24h');
 
   const [profs, setProfs] = useState<{ user_id: string; full_name: string | null; email: string | null }[]>([]);
   const [askTo, setAskTo] = useState('');
@@ -101,6 +118,16 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   const [to, setTo] = useState('');
   const [compose, setCompose] = useState('');
 
+  const loadBlocks = useCallback(async () => {
+    if (!staff) return;
+    const { data } = await db.rpc('admin_block_states');
+    const map: Record<string, { support: string | null; solve: string | null }> = {};
+    ((data || []) as { user_id: string; support_block_until: string | null; solve_block_until: string | null }[]).forEach((r) => {
+      map[r.user_id] = { support: r.support_block_until, solve: r.solve_block_until };
+    });
+    setBlocks(map);
+  }, [staff]);
+
   const loadThreads = useCallback(async () => {
     const { data, error } = await db.rpc('inbox_threads');
     if (error) {
@@ -108,7 +135,40 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
       return;
     }
     setThreads((data || []) as Thread[]);
-  }, [ar]);
+    void loadBlocks();
+  }, [ar, loadBlocks]);
+
+  const applyBlock = async (duration: string) => {
+    const row = threads.find((t) => t.id === openId);
+    if (!row?.other_id) return;
+    setBusy(true);
+    setErr('');
+    const { error } = await db.rpc('admin_set_block', { p_user: row.other_id, p_target: blockTarget, p_duration: duration });
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    setNote(ar ? 'تم تحديث الحظر.' : 'Block updated.');
+    await loadBlocks();
+  };
+
+  const deleteTicket = async () => {
+    if (!openId) return;
+    setBusy(true);
+    setErr('');
+    const { error } = await db.rpc('admin_delete_thread', { p_thread: openId });
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    openIdRef.current = '';
+    setOpenId('');
+    setMsgs([]);
+    setNote(ar ? 'تم حذف التذكرة.' : 'Ticket deleted.');
+    await loadThreads();
+  };
 
   const openThread = useCallback(async (id: string) => {
     openIdRef.current = id;
@@ -465,7 +525,18 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                   )}
                   <span className="truncate">{t.kind === 'support' && t.subject ? t.subject : label(t)}</span>
                 </span>
-                <span className="text-[10px] text-slate-400 shrink-0">{when(t.updated_at, ar)}</span>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  {staff && (activeBlock(blocks[t.other_id || '']?.support) || activeBlock(blocks[t.other_id || '']?.solve)) && (
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300">
+                      {activeBlock(blocks[t.other_id || '']?.support) && activeBlock(blocks[t.other_id || '']?.solve)
+                        ? ar ? 'محظور: دعم وحل' : 'BLOCKED: SUPPORT+SOLVE'
+                        : activeBlock(blocks[t.other_id || '']?.support)
+                          ? ar ? 'محظور: دعم' : 'BLOCKED: SUPPORT'
+                          : ar ? 'محظور: حل' : 'BLOCKED: SOLVE'}
+                    </span>
+                  )}
+                  <span className="text-[10px] text-slate-400">{when(t.updated_at, ar)}</span>
+                </span>
               </div>
               <div className="text-[11px] text-slate-500 truncate mt-0.5">
                 {t.kind === 'support' && staff ? `${label(t)} · ` : ''}
@@ -495,6 +566,79 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                   <div className="text-[11px] text-amber-900 dark:text-amber-200">
                     {staff ? label(openRow as Thread) : ar ? 'فريق MathMate' : 'MathMate Team'}
                   </div>
+                  {staff && (
+                    <div className="mt-2 pt-2 border-t border-amber-200 dark:border-amber-900 space-y-2">
+                      <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                        {ar ? 'حظر هذا الطالب' : 'BLOCK THIS STUDENT'}
+                      </div>
+                      {(() => {
+                        const st = blocks[(openRow as Thread)?.other_id || ''] || { support: null, solve: null };
+                        const sup = activeBlock(st.support);
+                        const sol = activeBlock(st.solve);
+                        return (
+                          <div className="space-y-1">
+                            {sup && (
+                              <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                                {ar ? `الدعم متوقف ${untilText(sup, ar)}` : `Support blocked ${untilText(sup, ar)}`}
+                              </div>
+                            )}
+                            {sol && (
+                              <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                                {ar ? `الحل متوقف ${untilText(sol, ar)}` : `Solving blocked ${untilText(sol, ar)}`}
+                              </div>
+                            )}
+                            {!sup && !sol && (
+                              <div className="text-[10px] text-slate-500">{ar ? 'مش محظور.' : 'Not blocked.'}</div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={blockTarget}
+                          onChange={(e) => setBlockTarget(e.target.value as 'support' | 'solve' | 'both')}
+                          className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]"
+                        >
+                          <option value="support">{ar ? 'الدعم' : 'Support'}</option>
+                          <option value="solve">{ar ? 'الحل' : 'Solving'}</option>
+                          <option value="both">{ar ? 'الاتنين' : 'Both'}</option>
+                        </select>
+                        <select
+                          value={blockDuration}
+                          onChange={(e) => setBlockDuration(e.target.value as '1h' | '24h' | '7d' | '30d' | 'forever')}
+                          className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]"
+                        >
+                          <option value="1h">{ar ? 'ساعة' : '1 hour'}</option>
+                          <option value="24h">{ar ? '24 ساعة' : '24 hours'}</option>
+                          <option value="7d">{ar ? '7 أيام' : '7 days'}</option>
+                          <option value="30d">{ar ? '30 يوم' : '30 days'}</option>
+                          <option value="forever">{ar ? 'لحد ما أرفعه' : 'Until I lift it'}</option>
+                        </select>
+                        <button
+                          onClick={() => void applyBlock(blockDuration)}
+                          disabled={busy}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold disabled:opacity-50"
+                        >
+                          {ar ? 'احظر' : 'Block'}
+                        </button>
+                        <button
+                          onClick={() => void applyBlock('lift')}
+                          disabled={busy}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-bold disabled:opacity-50"
+                        >
+                          {ar ? 'ارفع الحظر' : 'Lift'}
+                        </button>
+                        <button
+                          onClick={() => void deleteTicket()}
+                          disabled={busy}
+                          className="px-2.5 py-1 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold disabled:opacity-50"
+                        >
+                          {ar ? 'احذف التذكرة' : 'Delete ticket'}
+                        </button>
+                      </div>
+                      {note && <div className="text-[10px] text-emerald-700 dark:text-emerald-300">{note}</div>}
+                    </div>
+                  )}
                 </div>
               )}
               {staff && threads.find((t) => t.id === openId)?.request_status === 'pending' && (

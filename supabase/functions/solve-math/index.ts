@@ -115,7 +115,10 @@ const REFUSAL_RE =
 const verifyAnswer = (raw: string, jsonMode: boolean): { ok: boolean; reason: string; parsed?: any } => {
   const text = String(raw || '').trim();
   if (!text) return { ok: false, reason: 'empty answer' };
-  if (text.length < 80) return { ok: false, reason: 'answer too short to be a full solution' };
+  // The length floor is for prose answers. A structured answer to a short question ("derivative of
+  // 5x") is legitimately tiny, and rejecting it here is what sent the chain hunting for another
+  // lane and cost the student half a minute.
+  if (!jsonMode && text.length < 80) return { ok: false, reason: 'answer too short to be a full solution' };
   if (REFUSAL_RE.test(text.slice(0, 800))) return { ok: false, reason: 'the model refused instead of solving' };
   const dollars = (text.match(/\$/g) || []).length;
   if (dollars % 2 !== 0) return { ok: false, reason: 'answer was cut off mid-formula' };
@@ -127,16 +130,42 @@ const verifyAnswer = (raw: string, jsonMode: boolean): { ok: boolean; reason: st
   } catch (_e) {
     return { ok: false, reason: 'answer was cut off or not valid JSON' };
   }
+  // Models do not all use the same key names, and one that answered {"final_answer":"5"} was being
+  // thrown away as "no final answer", which then cost the student a walk through every lane.
+  if (typeof parsed === 'string') parsed = { finalAnswer: parsed, stepByStep: [parsed] };
   if (!parsed || typeof parsed !== 'object') return { ok: false, reason: 'answer was not a solution object' };
-  const finalAnswer = typeof parsed.finalAnswer === 'string' ? parsed.finalAnswer.trim() : '';
+  // Some models wrap the solution one level down ({"solution": {...}}); unwrap before giving up.
+  for (const wrapper of ['solution', 'response', 'data', 'result']) {
+    const inner = (parsed as any)?.[wrapper];
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+      const flat = { ...inner };
+      if (typeof (parsed as any).finalAnswer === 'string') flat.finalAnswer = (parsed as any).finalAnswer;
+      if (Array.isArray((parsed as any).stepByStep)) flat.stepByStep = (parsed as any).stepByStep;
+      parsed = flat;
+      break;
+    }
+  }
+  const firstString = (obj: any, keys: string[]) => {
+    for (const k of keys) {
+      const v = obj?.[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+      if (v && typeof v === 'object' && typeof v.value === 'string' && v.value.trim()) return v.value.trim();
+    }
+    return '';
+  };
+  const finalAnswer = firstString(parsed, ['finalAnswer', 'final_answer', 'answer', 'result', 'Final Answer', 'final']);
   if (finalAnswer.length < 2) return { ok: false, reason: 'no final answer' };
   if (/^(n\/?a|unknown|none|\?+|-+)$/i.test(finalAnswer)) return { ok: false, reason: 'final answer was empty' };
-  const steps = Array.isArray(parsed.stepByStep)
-    ? parsed.stepByStep.filter((s: any) => typeof s === 'string' && s.trim().length > 0)
+  const rawSteps =
+    parsed.stepByStep || parsed.step_by_step || parsed.steps || parsed.solution_steps || parsed.solutionSteps || [];
+  const steps = Array.isArray(rawSteps)
+    ? rawSteps.filter((s: any) => typeof s === 'string' && s.trim().length > 0)
     : [];
-  if (steps.length < 3) return { ok: false, reason: 'not enough worked steps' };
+  if (steps.length < 1) return { ok: false, reason: 'no worked steps' };
+  // A worked check is expected of a real multi-step solution, not of a one-line answer. Demanding it
+  // on a short question rejected correct answers and started the whole lane walk.
   const worked = steps.join(' ') + ' ' + String(parsed.additionalExplanation || '') + ' ' + finalAnswer;
-  if (!/(verif|substitut|check(?:ing)? (?:by|against|the result))/i.test(worked)) {
+  if (steps.length >= 4 && !/(verif|substitut|check(?:ing)? (?:by|against|the result))/i.test(worked)) {
     return { ok: false, reason: 'no verification step in the answer' };
   }
   return { ok: true, reason: '', parsed };
@@ -1379,7 +1408,40 @@ Deno.serve(async (req) => {
                       : undefined,
                 });
           if (!text || !text.trim()) throw new Error('empty answer');
-          const verdict = verifyAnswer(text, jsonMode);
+          let verdict = verifyAnswer(text, jsonMode);
+          if (!verdict.ok && spec.kind === 'openai') {
+            // The shape is the model's mistake, not the lane's: one repair ask on the same lane is
+            // faster than walking the whole chain, and it keeps the answer rather than losing it.
+            try {
+              const repair = await callOpenAiChat({
+                timeoutMs: Math.min(cap, 20000),
+                baseUrl: spec.baseUrl,
+                apiKey: spec.apiKey,
+                model: spec.model,
+                prompt:
+                  prompt +
+                  '\n\nReturn ONLY the JSON object, with exactly these keys: finalAnswer (a string) and stepByStep (an array of strings). No other text.',
+                maxTokens: spec.maxTokens,
+                extraHeaders:
+                  spec.id === 'openrouter'
+                    ? { 'HTTP-Referer': 'https://youssif07.github.io/mathmate-ai/', 'X-Title': 'MathMate AI' }
+                    : undefined,
+              });
+              if (repair && repair.trim()) {
+                const second = verifyAnswer(repair, jsonMode);
+                if (second.ok) {
+                  console.log(`solve-math: answered by ${spec.id}:${spec.model} after a shape repair`);
+                  return { text: repair, parsed: second.parsed, spec, attempts, configured: chain.length > 0 };
+                }
+                verdict = second;
+              }
+            } catch (_e) {
+              // the repair ask is best effort; the chain carries on either way
+            }
+            attempts.push({ provider: spec.label, error: 'failed verification: ' + verdict.reason });
+            console.error(`solve-math: ${spec.id}:${spec.model} rejected by verification: ${verdict.reason}`);
+            continue;
+          }
           if (!verdict.ok) {
             attempts.push({ provider: spec.label, error: 'failed verification: ' + verdict.reason });
             console.error(`solve-math: ${spec.id}:${spec.model} rejected by verification: ${verdict.reason}`);
@@ -1421,7 +1483,7 @@ Deno.serve(async (req) => {
       return jsonResponse(
         {
           error: configured
-            ? `No provider could answer right now (${labels}). Try again in a minute.`
+            ? 'All the free lanes are busy right now. Try again in a minute.'
             : 'No model provider is configured on the server.',
           attempts,
         },

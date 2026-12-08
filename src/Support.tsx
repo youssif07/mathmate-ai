@@ -19,6 +19,7 @@ const friendly = (raw: string, ar: boolean) => {
   if (r.includes('write a message')) return ar ? 'اكتب المشكلة بالتفصيل.' : 'Write what the problem is.';
   if (r.includes('too long')) return ar ? 'الكلام طويل جداً.' : 'That is too long.';
   if (r.includes('not signed in')) return ar ? 'سجّل الدخول أولاً.' : 'Sign in first.';
+  if (r.includes('support_blocked')) return ar ? 'الدعم متوقف مؤقتاً لحسابك.' : 'Support is unavailable for your account right now.';
   return raw;
 };
 
@@ -41,6 +42,8 @@ export default function Support({ lang, onOpenInbox }: { lang: 'en' | 'ar'; onOp
   const [note, setNote] = useState('');
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loaded, setLoaded] = useState(false);
+  // Support and solving are blocked independently; this page only cares about the support block.
+  const [supportUntil, setSupportUntil] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase) {
@@ -48,8 +51,13 @@ export default function Support({ lang, onOpenInbox }: { lang: 'en' | 'ar'; onOp
       return;
     }
     const { data } = await db.rpc('inbox_threads');
-    const list = ((data || []) as Ticket[]).filter((t) => (t as unknown as { kind?: string }).kind === 'support');
+    const list = ((data || []) as (Ticket & { kind?: string; deleted_at?: string | null })[]).filter(
+      (t) => t.kind === 'support',
+    );
     setTickets(list);
+    const { data: blk } = await db.rpc('my_blocks');
+    const row = (Array.isArray(blk) ? blk[0] : blk) as { support_block_until: string | null } | null;
+    setSupportUntil(row?.support_block_until || null);
     setLoaded(true);
   }, [db]);
 
@@ -90,6 +98,16 @@ export default function Support({ lang, onOpenInbox }: { lang: 'en' | 'ar'; onOp
   };
 
   const openTickets = tickets.filter((t) => t.status === 'sent');
+  const blocked = !!supportUntil && (supportUntil === 'infinity' || new Date(supportUntil).getTime() > Date.now());
+  const blockedUntilText =
+    supportUntil && supportUntil !== 'infinity'
+      ? new Date(supportUntil).toLocaleString(ar ? 'ar-EG' : 'en-GB', {
+          day: 'numeric',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '';
 
   return (
     <div className="space-y-5">
@@ -105,6 +123,25 @@ export default function Support({ lang, onOpenInbox }: { lang: 'en' | 'ar'; onOp
         </p>
       </div>
 
+      {blocked && (
+        <div className="rounded-2xl border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 p-4 space-y-1">
+          <div className="flex items-center gap-2 text-sm font-bold text-rose-800 dark:text-rose-300">
+            <LifeBuoy className="w-4 h-4" />
+            {ar ? 'الدعم متوقف مؤقتاً' : 'Support is unavailable'}
+          </div>
+          <div className="text-xs text-rose-900 dark:text-rose-200">
+            {supportUntil === 'infinity'
+              ? ar
+                ? 'الدعم متوقف لحد ما الإدارة ترفعه. تقدر تقرأ ردودك القديمة تحت.'
+                : 'Support is unavailable until it is lifted. You can still read your earlier replies below.'
+              : ar
+                ? `الدعم متوقف لحد ${blockedUntilText}. تقدر تقرأ ردودك القديمة تحت.`
+                : `Support is unavailable until ${blockedUntilText}. You can still read your earlier replies below.`}
+          </div>
+        </div>
+      )}
+
+      {!blocked && (
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
         <div className="flex items-center gap-2 text-sm font-bold">
           <MessageSquare className="w-4 h-4 text-indigo-600" />
@@ -156,6 +193,7 @@ export default function Support({ lang, onOpenInbox }: { lang: 'en' | 'ar'; onOp
           </button>
         </div>
       </div>
+      )}
 
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
