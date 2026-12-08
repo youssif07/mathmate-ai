@@ -10,6 +10,13 @@ type Grade = { score: number; total: number; results: Result[] };
 
 const storeKey = (attemptId: string) => 'mathmate.exam.' + attemptId;
 
+// An exam start is written server-side and can take a few attempts, but it must never leave the
+// student on a spinner: after this long the request is abandoned, nothing has been charged, and the
+// start button comes back. The server caps its own work below this, so normally its answer lands
+// first; a paper that is created after the client gives up is resumable, not lost.
+const EXAM_START_TIMEOUT_MS = 65000;
+const EXAM_START_TIMEOUT_MARKER = 'exam_start_timeout';
+
 /**
  * Practice exam: five multiple-choice questions written from that course's own professor sheets,
  * thirty minutes, graded on the server by comparing the chosen option. A paper costs five solves,
@@ -81,7 +88,17 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
     setGrade(null);
     setPhase('writing');
     try {
-      const body = await invokeSolve({ mode: 'exam_paper', courseId, lang: ar ? 'ar' : 'en' });
+      const pending = invokeSolve({ mode: 'exam_paper', courseId, lang: ar ? 'ar' : 'en' });
+      let startTimer: number | undefined;
+      const capped = new Promise<never>((_, reject) => {
+        startTimer = window.setTimeout(() => reject(new Error(EXAM_START_TIMEOUT_MARKER)), EXAM_START_TIMEOUT_MS);
+      });
+      let body: any;
+      try {
+        body = await Promise.race([pending, capped]);
+      } finally {
+        window.clearTimeout(startTimer);
+      }
       // A refusal ("you already had an exam in this course today") comes back as a normal answer
       // with an error sentence in it, not as a failed request, so it has to be read here.
       if (body && body.error) throw new Error(String(body.error));
@@ -100,7 +117,16 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       if (p.resumed) setNotice(t('You had a paper running, so we put you back in it.', 'كان عندك امتحان شغال، رجّعناك له.'));
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      setError(message === SESSION_EXPIRED_MESSAGE ? t('Your session expired. Sign in again.', 'انتهت جلستك. سجّل الدخول تاني.') : ar ? arError(message) : message);
+      setError(
+        message === EXAM_START_TIMEOUT_MARKER
+          ? t(
+              'The exam took too long to start, so we stopped waiting. Nothing was charged. Tap Start the exam again.',
+              'الامتحان اتأخر في البداية فوقفنا الانتظار. محصلش أي خصم. دوس ابدأ الامتحان تاني.',
+            )
+          : message === SESSION_EXPIRED_MESSAGE
+            ? t('Your session expired. Sign in again.', 'انتهت جلستك. سجّل الدخول تاني.')
+            : ar ? arError(message) : message,
+      );
       setPhase('pick');
     }
   };
