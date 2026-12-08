@@ -1554,7 +1554,7 @@ Every formula goes in its own "math" field, never inside "text". One formula per
             }))
         : [];
       if (!items.length) return jsonResponse({ labels: [] });
-      const priorList = prior.map((p, i) => `${i + 1}. [${p.topic}] ${p.question}`).join('\n') || '(none)';
+      const priorList = prior.map((p, i) => `P${i + 1}. [${p.topic}] ${p.question}`).join('\n') || '(none)';
       const newList = items.map((it, i) => `${i + 1}. ${it.question}`).join('\n');
       const prompt = `You label university mathematics questions with a short topic name, so a student can see which topics they struggle with.
 
@@ -1567,44 +1567,79 @@ ${newList}
 Rules:
 - A topic is 1 to 4 words, in English, in the vocabulary of the subject: "Integration by parts", "Linear systems", "Limits and continuity", "Partial derivatives".
 - Reuse an earlier topic's exact wording when the question belongs to it. Invent a new topic only when none of the earlier ones fit.
-- If a new question is essentially the same problem the student asked before (the same exercise, the same numbers, or the same question restated), set "repeat_of" to that earlier question's number. Otherwise null.
+- If a question is essentially the same problem the student asked before (the same exercise, the same numbers, or the same question restated), set "repeat_of" to that question's label: "P3" for an earlier question, or "4" for another question in this same list. Otherwise null.
 
 Return ONLY valid JSON:
 {"labels":[{"i":1,"topic":"Linear systems","repeat_of":null}]}`;
 
       const lanes = await buildProviderChain('auto', '', false);
-      // Cheapest first: the open lane costs nothing and does not use up a keyed quota.
-      const free =
-        lanes.find((l) => l.id === 'ovh') ||
-        [...lanes].reverse().find((l) => l.kind === 'openai' && l.id !== 'aihorde') ||
-        lanes[lanes.length - 1];
-      if (!free) return jsonResponse({ labels: [] });
+      // Cheapest first: the open lane costs nothing and uses no keyed quota. It is rate limited
+      // to two calls a minute per IP, and that IP is shared, so a 429 there is normal and the
+      // next cheapest lane answers instead.
+      const openLane = lanes.filter((l) => l.id === 'ovh');
+      const rest = [...lanes].reverse().filter((l) => l.kind === 'openai' && l.id !== 'aihorde' && l.id !== 'ovh');
+      const candidates = [...openLane, ...rest].slice(0, 3);
+      if (!candidates.length) return jsonResponse({ labels: [] });
+      let text = '';
+      let used: { id: string; model: string } | null = null;
+      const laneErrors: string[] = [];
+      for (const free of candidates) {
+        try {
+          text = await callOpenAiChat({
+            baseUrl: free.baseUrl,
+            apiKey: free.apiKey,
+            model: free.model,
+            prompt,
+            maxTokens: 900,
+            timeoutMs: 20000,
+          });
+          used = { id: free.id, model: free.model };
+          break;
+        } catch (e) {
+          laneErrors.push(free.id + ': ' + String((e as Error)?.message || e));
+          text = '';
+        }
+      }
+      if (!text || !used) {
+        // The free lanes are rate limited or sometimes simply down, so the ordinary chain gets
+        // the last word. One short labelling call, still no solve charged.
+        try {
+          const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);
+          if (res.text) {
+            text = res.text;
+            used = { id: res.spec!.id, model: res.spec!.model };
+          }
+        } catch (_e) {
+          // fall through to the empty answer below
+        }
+      }
       try {
-        const text = await callOpenAiChat({
-          baseUrl: free.baseUrl,
-          apiKey: free.apiKey,
-          model: free.model,
-          prompt,
-          maxTokens: 900,
-          timeoutMs: 20000,
-        });
+        if (!text || !used) throw new Error('no lane answered');
         const parsed = parseJsonBlock(text);
         const labels = (Array.isArray(parsed?.labels) ? parsed.labels : [])
           .map((l: any) => {
             const idx = Number(l?.i);
             const it = items[idx - 1];
             if (!it) return null;
-            const rep = Number(l?.repeat_of);
+            const rep = String(l?.repeat_of ?? '').trim();
+            let sameAs: string | null = null;
+            if (/^p\d+$/i.test(rep)) {
+              const pi = Number(rep.slice(1));
+              if (prior[pi - 1]) sameAs = prior[pi - 1].id;
+            } else if (/^\d+$/.test(rep)) {
+              const ni = Number(rep);
+              if (ni >= 1 && ni < idx && items[ni - 1]) sameAs = items[ni - 1].id;
+            }
             return {
               id: it.id,
               topic: String(l?.topic || '').slice(0, 60),
-              same_as: Number.isFinite(rep) && rep >= 1 && prior[rep - 1] ? prior[rep - 1].id : null,
+              same_as: sameAs,
             };
           })
           .filter(Boolean);
-        return jsonResponse({ labels, meta: { provider: free.id, model: free.model } });
+        return jsonResponse({ labels, meta: { provider: used.id, model: used.model } });
       } catch (e) {
-        return jsonResponse({ labels: [], error: String((e as Error)?.message || e) });
+        return jsonResponse({ labels: [], error: String((e as Error)?.message || e), attempts: laneErrors });
       }
     }
 
