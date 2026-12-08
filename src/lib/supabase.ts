@@ -81,7 +81,15 @@ export const invokeSolve = async (body: unknown, opts?: { anonymous?: boolean })
     payload = null;
   }
   if (!res.ok) {
-    throw new Error(payload?.error || `The solver returned ${res.status}.`);
+    // The body travels on the error: a 429 carries the code and the seconds left, and the page needs
+    // both to start the countdown instead of just printing a sentence.
+    const err = new Error(payload?.error || `The solver returned ${res.status}.`) as Error & {
+      code?: string;
+      retryAfter?: number;
+    };
+    err.code = payload?.code;
+    err.retryAfter = typeof payload?.retryAfter === 'number' ? payload.retryAfter : undefined;
+    throw err;
   }
   return payload;
 };

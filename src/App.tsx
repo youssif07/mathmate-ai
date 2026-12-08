@@ -1043,6 +1043,11 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       }
     } catch (err: any) {
       if (requestId !== solveRequestRef.current) return;
+      // A 429 from the server is the authority on the pace: start the countdown from the seconds it
+      // reports, even when this page had no idea one was running (a refresh, another tab, a sign-in).
+      if (err?.code === 'cooldown' && typeof err?.retryAfter === 'number') {
+        setCooldownLeft(Math.max(1, Math.floor(err.retryAfter)));
+      }
       if (err?.message === SOLVE_TIMEOUT_MARKER) {
         setErrorMsg(
           lang === 'ar'
@@ -1220,6 +1225,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     if (!isSupabaseConfigured || !supabase) return;
     invokeSolve({ mode: 'usage' })
       .then((u) => {
+        // The countdown comes from the server on every load and sign-in, so a refresh cannot wipe it
+        // and the Solve button never looks ready while the server would refuse the question.
+        if (u && typeof u.cooldownLeft === 'number') setCooldownLeft(Math.max(0, Math.floor(u.cooldownLeft)));
         if (u && typeof u.remaining === 'number') {
           setAllowance({
             remaining: u.remaining,
