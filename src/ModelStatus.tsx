@@ -136,11 +136,30 @@ export default function ModelStatus() {
   // cannot call is not capacity. Lanes that are out of quota today, unkeyed lanes and uncapped lanes
   // are each named on their own so the number never implies a solve we cannot serve.
   const probeStatus = new Map<string, string>();
-  rows.forEach((r) => probeStatus.set(r.provider + '|' + r.model, r.status));
+  const probeDetail = new Map<string, string>();
+  rows.forEach((r) => {
+    probeStatus.set(r.provider + '|' + r.model, r.status);
+    probeDetail.set(r.provider + '|' + r.model, r.detail || '');
+  });
   const statusOf = (l: LaneUsage) => probeStatus.get(l.provider + '|' + l.model) || 'unknown';
+  const detailOf = (l: LaneUsage) => probeDetail.get(l.provider + '|' + l.model) || '';
   const capped = lanes.filter((l) => l.enabled && typeof l.daily_limit === 'number' && (l.daily_limit as number) > 0);
-  const countable = capped.filter((l) => statusOf(l) === 'ok');
-  const outTodayLanes = capped.filter((l) => statusOf(l) === 'fail').map((l) => l.label);
+  // The estimate is each lane's allowance minus what it has used today. It is deliberately not
+  // decided by the one-token probe: a lane that blinked for one check has not lost its quota, and
+  // letting the probe decide is what made this number jump between about 13,000 and 2,000 minutes
+  // apart. A lane leaves the count only when its allowance is really gone - the provider said the
+  // quota is spent, or today's usage has reached the cap.
+  const quotaSpent = (l: LaneUsage) =>
+    statusOf(l) === 'fail' &&
+    /rate limit|quota|exceeded|429|per.day|balance|402|401|unauthor|invalid.*key|not configured|no api key/i.test(detailOf(l));
+  const usedUp = (l: LaneUsage) => typeof l.daily_limit === 'number' && l.solves >= (l.daily_limit as number);
+  const countable = capped.filter((l) => !quotaSpent(l) && !usedUp(l) && statusOf(l) !== 'unconfigured');
+  const outTodayLanes = capped.filter((l) => quotaSpent(l) || usedUp(l)).map((l) => l.label);
+  // A lane whose probe failed for any other reason (a timeout, a 503) is still counted, and named
+  // here, so the number stays explainable instead of quietly shrinking.
+  const flakyLanes = capped
+    .filter((l) => statusOf(l) === 'fail' && !quotaSpent(l) && !usedUp(l))
+    .map((l) => l.label);
   const unkeyedLanes = capped.filter((l) => statusOf(l) === 'unconfigured').map((l) => l.label);
   const monthlyLanes = countable.filter((l) => l.reset_period === 'month');
   const dailyLanes = countable.filter((l) => l.reset_period !== 'month');
@@ -212,6 +231,7 @@ export default function ModelStatus() {
           Estimated from the lanes that are keyed and answering right now: each one's cap minus what it has used
           today. The month and year multiply those daily caps and add whatever monthly credit is left.
           {outTodayLanes.length > 0 ? ` Out for today, not counted: ${outTodayLanes.join(', ')}.` : ''}
+          {flakyLanes.length > 0 ? ` Slow or unreachable on the last check, still counted: ${flakyLanes.join(', ')}.` : ''}
           {unkeyedLanes.length > 0 ? ` No key, not counted: ${unkeyedLanes.join(', ')}.` : ''}
           {uncappedLanes.length > 0 ? ` No hard cap, not counted: ${uncappedLanes.join(', ')}.` : ''}
         </p>
