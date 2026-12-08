@@ -528,7 +528,9 @@ const checkUsage = async (user: { id: string; email: string }) => {
   if (profile.balance !== balance || profile.balanceDate !== balanceDate || foldedBonus > 0) {
     await saveBalance(user.id, balance, balanceDate, foldedBonus > 0);
   }
-  return { allowed: balance > 0, tier, limit: balance, used: 0, balance, resetsAt: '00:00 UTC', role: profile.role, referralCode: profile.referralCode };
+  // No reset time: the balance is a running total, so nothing is taken away at any hour. The page
+  // says the leftover carries over instead of showing a countdown to a reset.
+  return { allowed: balance > 0, tier, limit: balance, used: 0, balance, resetsAt: '', daily: limit, role: profile.role, referralCode: profile.referralCode };
 };
 
 const saveBalance = async (userId: string, balance: number, date: string, clearBonus: boolean) => {

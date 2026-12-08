@@ -36,7 +36,7 @@ import {
 import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import { CREDIT } from './credit';
 import { splitProblems } from './lib/splitProblems';
-import { MathText, parseResetTime } from './lib/mathText';
+import { MathText } from './lib/mathText';
 import { SolutionBody, ShareBox, HistoryList } from './History';
 import AdminUsers from './AdminUsers';
 import AdminAdmins from './AdminAdmins';
@@ -1595,19 +1595,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                               : 'A PDF or course problem uses one solve, same as a typed question'}
                           </span>
                           <span className="text-slate-500">
-                            {(() => {
-                              const at = parseResetTime(allowance.resetsAt);
-                              if (at) {
-                                return `${lang === 'ar' ? 'يتجدد' : 'Resets'} ${at.toLocaleString(undefined, {
-                                  weekday: 'short',
-                                  hour: 'numeric',
-                                  minute: '2-digit',
-                                })} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
-                              }
-                              return lang === 'ar'
-                                ? 'تبدأ نافذة الـ24 ساعة مع أول سؤال'
-                                : 'Your 24-hour window starts with your first question';
-                            })()}
+                            {lang === 'ar'
+                              ? 'المسائل اللي مش بتستخدمها بتفضل معاك وتتحوّل لليوم اللي بعده، مفيش حاجة بتضيع'
+                              : 'Solves you do not use stay with you and carry over to the next day, nothing expires'}
                           </span>
                         </>
                       )}
