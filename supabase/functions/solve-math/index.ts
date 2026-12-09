@@ -1990,9 +1990,32 @@ Return ONLY valid JSON:
         return await res.json();
       };
       const asArray = (v: any) => (Array.isArray(v) ? v : v ? [v] : []);
-      // A paper is five multiple-choice questions and costs five solves, charged when it is created.
-      const EXAM_COST = 5;
-      const EXAM_QUESTIONS = 5;
+      // A paper is however many questions the student asked for, and it costs one solve per question,
+      // charged when it is created. The count is clamped here rather than in the input box, so the cap
+      // holds whatever the page sends.
+      const EXAM_MAX_QUESTIONS = 20;
+      const EXAM_DEFAULT_QUESTIONS = 5;
+      const askedCount = Number((body as any).count);
+      const want = Number.isFinite(askedCount) && askedCount > 0
+        ? Math.min(EXAM_MAX_QUESTIONS, Math.max(1, Math.floor(askedCount)))
+        : EXAM_DEFAULT_QUESTIONS;
+      const EXAM_COST = want;
+      const EXAM_QUESTIONS = want;
+      // Five minutes a question, and never less than the half hour a five-question paper always had.
+      const examMinutes = Math.min(120, Math.max(30, want * 5));
+      // Four levels. The app had no difficulty concept anywhere before this, so each level is a
+      // different instruction to the writer rather than a label. "mixed" is the paper this page wrote
+      // before the choice existed: the course's own order, straightforward to harder.
+      const EXAM_LEVELS: Record<string, string> = {
+        easy: 'Every question must be one step: a direct substitution, or a single formula from the sheet applied exactly as the sheet states it. No question may need a second move.',
+        medium:
+          "Every question must take two steps: read the problem and set it up, then apply the sheet's method. This is the difficulty of an ordinary sheet exercise.",
+        hard: 'Every question must need several steps and combine two ideas from the material, at the level of the hardest problems in the sheets.',
+        mixed:
+          'Order the questions the way the course would teach them, going from straightforward to harder, so the paper moves from one-step questions to multi-step ones.',
+      };
+      const levelKey = String((body as any).difficulty || '').toLowerCase();
+      const level = EXAM_LEVELS[levelKey] ? levelKey : 'mixed';
       const insufficient = (have: number) => {
         const short = Math.max(1, EXAM_COST - have);
         return jsonResponse({
@@ -2008,8 +2031,15 @@ Return ONLY valid JSON:
       };
 
       if (body.mode === 'exam_paper') {
-        const courseId = String(body.courseId || '').trim();
-        if (!courseId) return jsonResponse({ error: 'Pick a course first.', code: 'no_course' }, 400);
+        // Where the questions come from: the course's own professor sheets, the student's own solved
+        // questions, or a description the student typed. Only what the writer is given changes; the
+        // format, the rules and the checks after it are the same for all three.
+        const sourceKey = String((body as any).source || '').toLowerCase();
+        const source = sourceKey === 'history' || sourceKey === 'custom' ? sourceKey : 'courses';
+        // A paper that is not tied to a course still needs a stable label, because the running-paper
+        // check looks attempts up by it.
+        const courseId = source === 'courses' ? String(body.courseId || '').trim() : 'exam-' + source;
+        if (source === 'courses' && !courseId) return jsonResponse({ error: 'Pick a course first.', code: 'no_course' }, 400);
         let gate: any = null;
         try {
           gate = asArray(await rpcAs('exam_can_start', { p_course: courseId }, false))[0];
@@ -2047,26 +2077,88 @@ Return ONLY valid JSON:
         } catch (_e) {
           // a failed balance read is not a refusal: the atomic charge below is the real gate
         }
-        const sheets = asArray(await rpcAs('exam_sheet_context', { p_course: courseId, p_limit: 10 }, false));
-        if (!sheets.length) {
-          return jsonResponse(
-            { error: 'This course has no indexed sheets yet, so an exam cannot be built from it.', code: 'no_sheets' },
-            200,
-          );
+        let material = '';
+        let customText = '';
+        if (source === 'courses') {
+          const sheets = asArray(await rpcAs('exam_sheet_context', { p_course: courseId, p_limit: 10 }, false));
+          if (!sheets.length) {
+            return jsonResponse(
+              { error: 'This course has no indexed sheets yet, so an exam cannot be built from it.', code: 'no_sheets' },
+              200,
+            );
+          }
+          material = sheets
+            .map((sh: any, i: number) => `--- Sheet ${i + 1}: ${sh.title || 'lecture sheet'}\n${String(sh.body || '').slice(0, 1200)}`)
+            .join('\n\n');
+        } else if (source === 'history') {
+          // Their own rows, read with the service role: the exam is built from what this student has
+          // actually solved, never from anyone else's history.
+          let rows: any[] = [];
+          try {
+            const res = await fetchWithTimeout(
+              SUPABASE_URL_ENV +
+                '/rest/v1/solve_history?select=question,solution&user_id=eq.' +
+                encodeURIComponent(examUser.id) +
+                '&order=created_at.desc&limit=60',
+              { headers: serverHeaders() },
+              20000,
+            );
+            if (res.ok) rows = asArray(await res.json());
+          } catch (_e) {
+            rows = [];
+          }
+          const usable = rows.filter((r: any) => String(r?.question || '').trim().length > 15);
+          if (usable.length < want) {
+            return jsonResponse(
+              {
+                error: usable.length
+                  ? `You have ${usable.length} solved question${usable.length === 1 ? '' : 's'} to build from, so this exam can have at most ${usable.length}.`
+                  : 'You have not solved any questions on this app yet, so an exam cannot be built from your history.',
+                code: 'history_short',
+                available: usable.length,
+              },
+              200,
+            );
+          }
+          // Newest first, then a shuffled pick from that window, so a repeat exam is not the same paper.
+          const pick = usable.slice(0, Math.max(want * 3, 12)).sort(() => Math.random() - 0.5).slice(0, want);
+          material = pick
+            .map((r: any, i: number) => {
+              const sol = typeof r.solution === 'string' ? r.solution : JSON.stringify(r.solution || {});
+              return `--- Solved question ${i + 1}\n${String(r.question || '').slice(0, 900)}\nWorked solution: ${String(sol).slice(0, 1400)}`;
+            })
+            .join('\n\n');
+        } else {
+          customText = String((body as any).prompt || '').trim().slice(0, 600);
+          if (customText.length < 10) {
+            return jsonResponse({ error: 'Describe the exam you want in a sentence first.', code: 'no_prompt' }, 400);
+          }
         }
-        const material = sheets
-          .map((sh: any, i: number) => `--- Sheet ${i + 1}: ${sh.title || 'lecture sheet'}\n${String(sh.body || '').slice(0, 1200)}`)
-          .join('\n\n');
-        const prompt = `You are a university mathematics professor writing a multiple-choice practice exam for your own course.
+        const promptFor = (n: number) => {
+          const sample = Array.from({ length: Math.min(n, 2) }, (_, i) => {
+            const k = i + 1;
+            return `Q${k}: the question\nO1: first option\nO2: second option\nO3: third option\nO4: fourth option\nC${k}: the number of the correct option, 1 to 4\nT${k}: the topic in English, 1 to 4 words\nTA${k}: the same topic in Egyptian colloquial Arabic, 1 to 4 words`;
+          }).join('\n\n');
+          const intro =
+            source === 'courses'
+              ? `You are a university mathematics professor writing a multiple-choice practice exam for your own course.
 
-Use ONLY the lecture sheet excerpts below. Every question must be answerable from this material, in the notation and method used there. If the material covers only part of a topic, stay inside what it covers.
+Use ONLY the lecture sheet excerpts below. Every question must be answerable from this material, in the notation and method used there. If the material covers only part of a topic, stay inside what it covers.`
+              : source === 'history'
+                ? `You are a mathematics tutor turning a student's own solved questions into a multiple-choice practice exam.
 
-${material}
+Below are questions this student has already solved on this app, each with the worked solution that was given for it. Keep each question's problem as it stands, take the correct answer from its worked solution, and write the three wrong options as the answers a student reaches from common mistakes.`
+                : `You are a mathematics tutor writing a multiple-choice practice exam from a student's own description of what they want to practise.
 
-Write exactly 5 questions, in the order the course would teach them, going from straightforward to harder.
+The student asked for: "${customText}"
+
+Stay inside that request: the subject, the level and the style it names. If it names a course or a topic, use the standard university treatment of it.`;
+          return `${intro}${material ? '\n\n' + material : ''}
+
+Write exactly ${n} question${n === 1 ? '' : 's'}. ${EXAM_LEVELS[level]}
 
 Rules:
-- Each question must be solvable on paper in about a minute and must have one definite answer.
+- Each question must be solvable on paper in a couple of minutes at most and must have one definite answer.
 - Four options per question, and exactly one of them is correct.
 - The three wrong options must be the answers a student gets from common mistakes (a sign slip, a dropped constant, a swapped factor), never random numbers.
 - Keep every option short: an expression or a short phrase, never a sentence.
@@ -2074,32 +2166,17 @@ Rules:
 - Never use "all of the above", "none of the above" or "both A and B".
 - Give each question a topic of 1 to 4 words in English, reusing the same wording when two questions are on the same topic.
 
-Return ONLY this plain-text format, one block per question, numbered 1 to 5, and nothing else:
+Return ONLY this plain-text format, one block per question, numbered 1 to ${n}, and nothing else:
 
-Q1: the question
-O1: first option
-O2: second option
-O3: third option
-O4: fourth option
-C1: the number of the correct option, 1 to 4
-T1: the topic in English, 1 to 4 words
-TA1: the same topic in Egyptian colloquial Arabic, 1 to 4 words
+${sample}
 
-Q2: the question
-O1: first option
-O2: second option
-O3: third option
-O4: fourth option
-C2: the number of the correct option, 1 to 4
-T2: the topic in English, 1 to 4 words
-TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
-
-... and so on up to Q5.`;
+${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
+        };
 
         // One reader for both shapes a model returns: the O/C block form asked for above, and JSON from
         // a model that ignores the format. A block is only accepted when it has four distinct options
         // and a marked correct one, so a half-written question never reaches a student.
-        const parseMcq = (text: string) => {
+        const parseMcq = (text: string, limit: number) => {
           const out: any[] = [];
           const blockRe = /Q\s*(\d+)\s*:\s*([\s\S]*?)(?=\n\s*O\s*1\s*:)/g;
           let bm: RegExpExecArray | null;
@@ -2127,7 +2204,7 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
               topic: String(tm?.[1] || 'General').trim().slice(0, 60) || 'General',
               topicAr: String(tam?.[1] || '').trim().slice(0, 60),
             });
-            if (out.length >= EXAM_QUESTIONS) break;
+            if (out.length >= limit) break;
           }
           if (out.length) return out;
           let pa: any = null;
@@ -2150,32 +2227,45 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
               };
             })
             .filter((q: any) => q.question && q.options.length === 4 && q.options.every(Boolean) && q.correct >= 0 && q.correct <= 3)
-            .slice(0, EXAM_QUESTIONS);
+            .slice(0, limit);
         };
 
-        const writePaper = async (compact: boolean) => {
+        // Every call asks for its own block of questions numbered from 1, so a top-up is the same
+        // request as the first ask, only smaller.
+        const writePaper = async (compact: boolean, need: number, budgetMs: number) => {
           const ask = compact
-            ? prompt +
-              '\n\nIMPORTANT: exactly five blocks, Q1 to Q5, each with O1 to O4, a C line, a T line and a TA line, and no other text.'
-            : prompt;
-          const out = await runChain(ask, [{ text: ask }], false, requestedModel, false);
+            ? promptFor(need) +
+              `\n\nIMPORTANT: exactly ${need} block${need === 1 ? '' : 's'}, Q1 to Q${need}, each with O1 to O4, a C line, a T line and a TA line, and no other text.`
+            : promptFor(need);
+          const out = await runChain(ask, [{ text: ask }], false, requestedModel, false, { budgetMs });
           if (!out.text) return { questions: [] as any[], failed: out };
-          return { questions: parseMcq(out.text), failed: null as any };
+          return { questions: parseMcq(out.text, need), failed: null as any };
         };
-        // A paper is five questions or nothing. The usual reason a paper comes back short is a reply
-        // that ran out of room under load, so the strict short format is asked up to three times in
-        // total before the paper is refused. The first ask keeps the full prompt, so a quiet chain
-        // still gets the better paper.
-        let paper: any = { questions: [] as any[], failed: null as any };
+        // A paper is exactly the number of questions asked for, or nothing. A reply that comes back
+        // short is topped up: the writer is asked again for just the missing questions and the sets are
+        // joined, so a student never receives a short paper. The first ask keeps the full prompt, so a
+        // quiet chain still gets the better paper. All of it runs under one wall clock, because a slow
+        // chain must end in a refusal rather than in a page that waits forever.
+        let pool: any[] = [];
         let lastFail: any = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const out = await writePaper(attempt > 0);
-          if (out.failed) lastFail = out.failed;
-          if (out.questions.length > paper.questions.length) paper = out;
-          if (paper.questions.length >= EXAM_QUESTIONS) break;
-        }
+        const writeStarted = Date.now();
+        const WRITE_BUDGET_MS = 95000;
+        const fillTo = async (target: number) => {
+          let round = 0;
+          while (pool.length < target && round < 6) {
+            const room = WRITE_BUDGET_MS - (Date.now() - writeStarted);
+            if (room < 15000) break;
+            const need = target - pool.length;
+            const out = await writePaper(round > 0, need, Math.min(room - 5000, CHAIN_BUDGET_MS));
+            if (out.failed) lastFail = out.failed;
+            if (out.questions.length) pool = pool.concat(out.questions);
+            round++;
+          }
+        };
+        await fillTo(want);
         // No lane answered at all, which is a busy chain rather than a bad paper.
-        if (!paper.questions.length && lastFail) return chainError(lastFail.attempts, lastFail.configured);
+        if (!pool.length && lastFail) return chainError(lastFail.attempts, lastFail.configured);
+        const paper = { questions: pool };
         // The model has a position habit: one paper came back with the right answer first every single
         // time. The options are shuffled here, so a student cannot learn to always pick the first one.
         const questions = paper.questions.map((q: any) => {
@@ -2188,11 +2278,11 @@ TA2: the same topic in Egyptian colloquial Arabic, 1 to 4 words
           }
           return { ...q, options: idx.map((k: number) => q.options[k]), correct: idx.indexOf(Number(q.correct)) };
         });
-        // A short paper is refused rather than sold: the student is charged for five questions or for
-        // nothing at all.
-        if (questions.length < EXAM_QUESTIONS) {
+        // A short paper is refused rather than sold: the student is charged for the questions they
+        // asked for, or for nothing at all.
+        if (questions.length < want) {
           return jsonResponse(
-            { error: 'The exam could not be written from this course sheet. Try again in a moment.', code: 'exam_no_questions' },
+            { error: 'The exam could not be written in time. Nothing was charged. Try again in a moment.', code: 'exam_no_questions' },
             502,
           );
         }
@@ -2212,8 +2302,10 @@ ${questions
   .join('\n\n')}
 
 Return ONLY valid JSON matching this schema:
-{"given":"the paper","required":"the number of the correct option for each question","relevantFormula":"","stepByStep":["one line per question"],"finalAnswer":"1:<option number>,2:<option number>,3:<option number>,4:<option number>,5:<option number>","additionalExplanation":""}`;
-          const check = await runChain(checkPrompt, [{ text: checkPrompt }], true, '', false);
+{"given":"the paper","required":"the number of the correct option for each question","relevantFormula":"","stepByStep":["one line per question"],"finalAnswer":"${questions
+            .map((_: any, i: number) => `${i + 1}:<option number>`)
+            .join(',')}","additionalExplanation":""}`;
+          const check = await runChain(checkPrompt, [{ text: checkPrompt }], true, '', false, { budgetMs: 40000 });
           const said = String(check?.parsed?.finalAnswer || '');
           const saidByNumber = new Map<number, number>();
           for (const m of said.matchAll(/(\d+)\s*[:.\-]\s*([1-4])/g)) saidByNumber.set(Number(m[1]), Number(m[2]));
@@ -2228,6 +2320,22 @@ Return ONLY valid JSON matching this schema:
           // fail open: the paper is served as written
         }
 
+        // The check can drop a question. The student asked for a number of questions, so a paper the
+        // check shortened is topped back up rather than handed over short. The added questions are the
+        // writer's own work and are not put through the check again: the check is a safety net, not the
+        // source of truth. If the chain still cannot produce the whole paper it is refused, not sold.
+        if (finalQuestions.length < want) {
+          pool = finalQuestions;
+          await fillTo(want);
+          finalQuestions = pool.slice(0, want).map((q: any, i: number) => ({ ...q, n: i + 1 }));
+        }
+        if (finalQuestions.length < want) {
+          return jsonResponse(
+            { error: 'The exam could not be written in time. Nothing was charged. Try again in a moment.', code: 'exam_no_questions' },
+            502,
+          );
+        }
+
         // The paper is charged for what it actually contains: if the check dropped a question, the
         // student does not pay for it.
         if (cost > 0) cost = Math.min(cost, finalQuestions.length);
@@ -2239,7 +2347,7 @@ Return ONLY valid JSON matching this schema:
           created = asArray(
             await rpcAs(
               'exam_create_charged',
-              { p_user: examUser.id, p_course: courseId, p_questions: finalQuestions, p_minutes: 30, p_cost: cost },
+              { p_user: examUser.id, p_course: courseId, p_questions: finalQuestions, p_minutes: examMinutes, p_cost: cost },
               true,
             ),
           )[0];
@@ -2259,6 +2367,10 @@ Return ONLY valid JSON matching this schema:
           expiresAt: created.expires_at,
           cost,
           balance: created.balance,
+          count: finalQuestions.length,
+          difficulty: level,
+          source,
+          minutes: examMinutes,
           questions: finalQuestions.map((q: any) => ({ n: q.n, question: q.question, options: q.options })),
         });
       }

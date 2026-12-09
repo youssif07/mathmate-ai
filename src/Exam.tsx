@@ -2,11 +2,28 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Loader2, CheckCircle2, XCircle, ArrowRight, GraduationCap } from 'lucide-react';
 import { supabase, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 
-type Course = { id: string; code: string; name: string };
+type Course = { id: string; code: string; name: string; universityId?: string | null };
 type Question = { n: number; question: string; options?: string[] };
 type Paper = { attemptId: string; courseId: string; expiresAt: string; questions: Question[]; cost?: number; balance?: number; resumed?: boolean };
 type Result = { n: number; correct: boolean; feedback: string; topic: string; topicAr?: string };
 type Grade = { score: number; total: number; results: Result[] };
+
+type Source = 'courses' | 'history' | 'custom';
+type Level = 'easy' | 'medium' | 'hard' | 'mixed';
+
+const LEVELS: { key: Level; en: string; ar: string }[] = [
+  { key: 'easy', en: 'Easy', ar: 'سهل' },
+  { key: 'medium', en: 'Medium', ar: 'متوسط' },
+  { key: 'hard', en: 'Hard', ar: 'صعب' },
+  { key: 'mixed', en: 'Mixed', ar: 'منوّع' },
+];
+
+// The input box is a convenience; the server clamps the same way and owns the real cap.
+const clampCount = (raw: string, max: number) => {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(max, n);
+};
 
 const storeKey = (attemptId: string) => 'mathmate.exam.' + attemptId;
 
@@ -14,15 +31,16 @@ const storeKey = (attemptId: string) => 'mathmate.exam.' + attemptId;
 // student on a spinner: after this long the request is abandoned, nothing has been charged, and the
 // start button comes back. The server caps its own work below this, so normally its answer lands
 // first; a paper that is created after the client gives up is resumable, not lost.
-const EXAM_START_TIMEOUT_MS = 65000;
+const EXAM_START_TIMEOUT_MS = 150000;
 const EXAM_START_TIMEOUT_MARKER = 'exam_start_timeout';
 
 /**
- * Practice exam: five multiple-choice questions written from that course's own professor sheets,
- * thirty minutes, graded on the server by comparing the chosen option. A paper costs five solves,
- * charged when it is created; the balance is the only limit on how often it can be taken. The
- * countdown is drawn from the server's expiry time, never from a local start, so refreshing the
- * page cannot buy extra minutes.
+ * Practice exam: the student picks where the questions come from (their own university's courses, the
+ * questions they already solved, or a description they type), how many questions, and one of four
+ * difficulty levels. The paper is graded on the server by comparing the chosen option. A paper costs
+ * one solve per question, charged when it is created; the balance is the only limit on how often it
+ * can be taken. The countdown is drawn from the server's expiry time, never from a local start, so
+ * refreshing the page cannot buy extra minutes.
  */
 export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const ar = lang === 'ar';
@@ -31,6 +49,12 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
 
   const [courses, setCourses] = useState<Course[]>([]);
   const [courseId, setCourseId] = useState('');
+  const [source, setSource] = useState<Source>('courses');
+  const [countInput, setCountInput] = useState('5');
+  const [level, setLevel] = useState<Level>('mixed');
+  const [customText, setCustomText] = useState('');
+  const [historyCount, setHistoryCount] = useState<number | null>(null);
+  const [myUniName, setMyUniName] = useState('');
   const [paper, setPaper] = useState<Paper | null>(null);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [grade, setGrade] = useState<Grade | null>(null);
@@ -53,10 +77,32 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   useEffect(() => {
     if (!supabase) return;
     (async () => {
-      const { data } = await db.from('courses').select('id, code, name').order('code', { ascending: true });
-      const list = ((data || []) as Course[]) ?? [];
+      const [courseRes, meRes] = await Promise.all([
+        db.from('courses').select('id, code, name, university_id').order('code', { ascending: true }),
+        db.from('profiles').select('role, university_id').maybeSingle(),
+      ]);
+      const me = (meRes.data || null) as { role?: string; university_id?: string | null } | null;
+      const staff = ['owner', 'admin', 'professor'].includes(String(me?.role || '').toLowerCase());
+      const myUni = me?.university_id || null;
+      const all = ((courseRes.data || []) as any[]).map((r) => ({
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        universityId: r.university_id ?? null,
+      }));
+      // A student is offered the courses of their own university and nobody else's; staff see every
+      // course, because they build the content for all of them.
+      const list = staff ? all : all.filter((c) => myUni && c.universityId === myUni);
       setCourses(list);
-      setCourseId((prev) => prev || list[0]?.id || '');
+      setCourseId((prev) => (list.some((c) => c.id === prev) ? prev : list[0]?.id || ''));
+      if (myUni) {
+        const u = await db.rpc('my_university');
+        if (!u.error) setMyUniName(String(((u.data || []) as any[])[0]?.name || ''));
+      }
+      // How many questions this student has actually solved, so the history source can say what it can
+      // honestly offer instead of building an empty exam.
+      const h = await db.from('solve_history').select('id', { count: 'exact', head: true });
+      if (!h.error) setHistoryCount(h.count ?? 0);
     })();
   }, [db]);
 
@@ -82,13 +128,78 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
     }
   }, []);
 
+  const historyReady = historyCount !== null && historyCount > 0;
+  // A source that cannot honestly produce a paper is offered greyed out with the reason, never as an
+  // empty exam.
+  const sourceOptions: {
+    key: Source;
+    en: string;
+    ar: string;
+    hintEn: string;
+    hintAr: string;
+    disabled: boolean;
+  }[] = [
+    {
+      key: 'courses',
+      en: 'My university courses',
+      ar: 'كورسات جامعتي',
+      hintEn: courses.length
+        ? 'Questions from your own professor sheets'
+        : myUniName
+          ? 'Your university has no indexed sheets yet'
+          : 'Set your university to see its courses',
+      hintAr: courses.length
+        ? 'أسئلة من شيتات الدكتور بتاعتك'
+        : myUniName
+          ? 'جامعتك لسه مفيش لها شيتات مفهرسة'
+          : 'حدّد جامعتك عشان تشوف كورساتها',
+      disabled: courses.length === 0,
+    },
+    {
+      key: 'history',
+      en: 'My solved questions',
+      ar: 'أسئلتي اللي حلّيتها',
+      hintEn: historyCount === null
+        ? 'Checking your history…'
+        : historyCount > 0
+          ? `Built from the ${historyCount} question${historyCount === 1 ? '' : 's'} you already solved`
+          : 'You have not solved any question yet, so there is nothing to build from',
+      hintAr: historyCount === null
+        ? 'بنتشيّك على تاريخك…'
+        : historyCount > 0
+          ? `من ${historyCount} سؤال حليتهم قبل كده`
+          : 'لسه محلّتش أي سؤال، فمفيش حاجة نبني منها',
+      disabled: !historyReady,
+    },
+    {
+      key: 'custom',
+      en: 'Describe the exam',
+      ar: 'اوصف الامتحان',
+      hintEn: 'Type what you want to be examined on',
+      hintAr: 'اكتب عايز تمتحن في إيه',
+      disabled: false,
+    },
+  ];
+  const activeSource: Source =
+    sourceOptions.find((o) => o.key === source && !o.disabled)?.key ||
+    sourceOptions.find((o) => !o.disabled)?.key ||
+    'custom';
+  const maxCount = activeSource === 'history' && historyCount !== null ? Math.min(20, Math.max(1, historyCount)) : 20;
+  const count = clampCount(countInput, maxCount);
+  const examMinutes = Math.min(120, Math.max(30, count * 5));
+  const customReady = customText.trim().length >= 10;
+  const canStart = activeSource === 'courses' ? Boolean(courseId) : activeSource === 'custom' ? customReady : true;
+
   const start = async () => {
     setError('');
     setNotice('');
     setGrade(null);
     setPhase('writing');
     try {
-      const pending = invokeSolve({ mode: 'exam_paper', courseId, lang: ar ? 'ar' : 'en' });
+      const reqBody: any = { mode: 'exam_paper', lang: ar ? 'ar' : 'en', source: activeSource, count, difficulty: level };
+      if (activeSource === 'courses') reqBody.courseId = courseId;
+      if (activeSource === 'custom') reqBody.prompt = customText.trim();
+      const pending = invokeSolve(reqBody);
       let startTimer: number | undefined;
       const capped = new Promise<never>((_, reject) => {
         startTimer = window.setTimeout(() => reject(new Error(EXAM_START_TIMEOUT_MARKER)), EXAM_START_TIMEOUT_MS);
@@ -187,8 +298,8 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
             <h2 className="text-lg font-bold">{t('Practice Exam', 'امتحان تدريبي')}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {t(
-                '5 multiple-choice questions from your professor sheets, 30 minutes, graded on the spot. A paper costs 5 solves from your balance, and you can take as many as your balance allows.',
-                '٥ أسئلة اختيار من متعدد من شيتات الدكتور، ٣٠ دقيقة، وتصحيح فوري. الامتحان بيكلّف ٥ حلول من رصيدك، وتقدر تمتحن قد ما رصيدك يسمح.',
+                'Multiple-choice questions from your own professor sheets, your solved questions, or a description you type. Graded on the spot, and a paper costs one solve per question.',
+                'أسئلة اختيار من متعدد من شيتات الدكتور، أو من أسئلة حلّيتها، أو من وصف بتكتبه. التصحيح فوري، والامتحان بيكلّف حل واحد لكل سؤال.',
               )}
             </p>
           </div>
@@ -196,30 +307,138 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       </div>
 
       {phase === 'pick' && (
-        <div className={card}>
-          <label className={label} htmlFor="exam-course">
-            {t('Which course?', 'أنهي كورس؟')}
-          </label>
-          <select
-            id="exam-course"
-            className={input}
-            value={courseId}
-            onChange={(e) => setCourseId(e.target.value)}
-          >
-            {courses.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.code} — {c.name}
-              </option>
-            ))}
-          </select>
-          <button
-            onClick={() => void start()}
-            disabled={!courseId}
-            className="mt-4 w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
-          >
-            {t('Start the exam', 'ابدأ الامتحان')}
-            <ArrowRight className="w-4 h-4 rtl:rotate-180" />
-          </button>
+        <div className={card + ' space-y-5'}>
+          <div>
+            <span className={label}>{t('Where should the questions come from?', 'الأسئلة تجي منين؟')}</span>
+            <div className="grid gap-2">
+              {sourceOptions.map((opt) => {
+                const on = activeSource === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    disabled={opt.disabled}
+                    onClick={() => setSource(opt.key)}
+                    className={
+                      'w-full rounded-xl border px-3 py-2.5 text-start transition ' +
+                      (on
+                        ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 ring-1 ring-indigo-500'
+                        : 'border-slate-300 dark:border-slate-700 hover:border-slate-400') +
+                      (opt.disabled ? ' opacity-50 cursor-not-allowed' : '')
+                    }
+                  >
+                    <span className="block text-sm font-semibold">{t(opt.en, opt.ar)}</span>
+                    <span className="block text-xs text-slate-500 dark:text-slate-400">{t(opt.hintEn, opt.hintAr)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {activeSource === 'courses' && (
+            <div>
+              <label className={label} htmlFor="exam-course">
+                {t('Which course?', 'أنهي كورس؟')}
+              </label>
+              <select
+                id="exam-course"
+                className={input}
+                value={courseId}
+                onChange={(e) => setCourseId(e.target.value)}
+              >
+                {courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} — {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {activeSource === 'custom' && (
+            <div>
+              <label className={label} htmlFor="exam-prompt">
+                {t('What should the exam be about?', 'الامتحان يبقى في إيه؟')}
+              </label>
+              <textarea
+                id="exam-prompt"
+                rows={3}
+                className={input}
+                placeholder={t(
+                  'For example: second-order differential equations, at the level of a midterm',
+                  'مثال: معادلات تفاضلية من الرتبة التانية، في مستوى الميدتيرم',
+                )}
+                value={customText}
+                onChange={(e) => setCustomText(e.target.value)}
+                maxLength={600}
+              />
+            </div>
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className={label} htmlFor="exam-count">
+                {t('How many questions?', 'كام سؤال؟')}
+              </label>
+              <input
+                id="exam-count"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={maxCount}
+                step={1}
+                className={input}
+                value={countInput}
+                onChange={(e) => setCountInput(e.target.value)}
+                onBlur={() => setCountInput(String(count))}
+              />
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {activeSource === 'history' && historyCount !== null && historyCount < 20
+                  ? t(
+                      `1 to ${maxCount}, because that is how many questions you have solved.`,
+                      `من ١ لـ ${maxCount}، على قد اللي حلّيته.`,
+                    )
+                  : t('1 to 20 questions. Each question costs one solve.', 'من ١ لـ ٢٠ سؤال. كل سؤال بيكلّف حل واحد.')}
+              </p>
+            </div>
+            <div>
+              <span className={label}>{t('Difficulty', 'الصعوبة')}</span>
+              <div className="grid grid-cols-2 gap-2">
+                {LEVELS.map((lv) => (
+                  <button
+                    key={lv.key}
+                    type="button"
+                    onClick={() => setLevel(lv.key)}
+                    className={
+                      'rounded-xl border px-3 py-2 text-sm font-semibold transition ' +
+                      (level === lv.key
+                        ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 ring-1 ring-indigo-500'
+                        : 'border-slate-300 dark:border-slate-700 hover:border-slate-400')
+                    }
+                  >
+                    {t(lv.en, lv.ar)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3 border-t border-slate-200 dark:border-slate-800 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t(
+                `${count} question${count === 1 ? '' : 's'} · about ${examMinutes} minutes · ${count} solve${count === 1 ? '' : 's'} from your balance`,
+                `${count} سؤال · حوالي ${examMinutes} دقيقة · ${count} حل من رصيدك`,
+              )}
+            </p>
+            <button
+              onClick={() => void start()}
+              disabled={!canStart}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              {t('Start the exam', 'ابدأ الامتحان')}
+              <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+            </button>
+          </div>
         </div>
       )}
 
