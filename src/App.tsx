@@ -157,6 +157,9 @@ const describeModelError = (raw: string, ar = false): string => {
   const text = original.toLowerCase();
   // Our own access messages are already written for the student: show them as they are.
   if (/you have used your .* solves for today|sign in to solve problems|session expired/.test(text)) return original;
+  // The lane picker's own sentences name the lane and what to do next, so they are shown as written
+  // instead of being flattened into "every model is busy".
+  if (/did not answer:|switched off right now|no key set on the server|not in the list any more|sign in to choose a lane/.test(text)) return original;
   if (/vision model|paste the question as text/.test(text)) return original;
   if (/no provider could answer/.test(text)) {
     return M(
@@ -745,6 +748,16 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   };
   // Which provider/model actually answered the last solve, straight from the server.
   const [answeredBy, setAnsweredBy] = useState<string>('');
+  // The owner lane picker: which provider lane answers this account's own questions. "auto" is the
+  // normal chain. The server decides whether the value is honoured; this only draws the control.
+  const [laneChoice, setLaneChoice] = useState<string>(() => {
+    try {
+      return localStorage.getItem('mathmate_lane') || 'auto';
+    } catch (_e) {
+      return 'auto';
+    }
+  });
+  const [laneList, setLaneList] = useState<{ id: string; label: string }[]>([]);
   // Multi-problem PDFs: what the splitter found, what the student kept, and how far the run has got.
   const [detected, setDetected] = useState<{ index: number; label: string; text: string }[]>([]);
   const [selectedProblems, setSelectedProblems] = useState<Set<number>>(new Set());
@@ -764,6 +777,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     claimNextAmount?: number;
     claimNextDay?: number;
     tiers?: { name: string; label: string; daily_limit: number }[];
+    lanes?: { id: string; label: string }[];
   } | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [claimBusy, setClaimBusy] = useState<boolean>(false);
@@ -974,6 +988,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
             language: lang,
             operation: operation === 'auto' ? null : operation,
             ...(isGuest ? { guestToken } : {}),
+            // Only an owner or an admin has a lane to name; the server refuses the field from
+            // anyone else, so this is the display half of the same gate.
+            ...(isAdmin && laneChoice !== 'auto' ? { laneId: laneChoice } : {}),
         }, { anonymous: isGuest });
         const timedOut = new Promise<never>((_, reject) => {
           solveTimerRef.current = setTimeout(
@@ -1244,8 +1261,11 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
             claimNextAmount: typeof u.claimNextAmount === 'number' ? u.claimNextAmount : undefined,
             claimNextDay: typeof u.claimNextDay === 'number' ? u.claimNextDay : undefined,
             tiers: Array.isArray(u.tiers) ? u.tiers : undefined,
+            lanes: Array.isArray(u.lanes) ? u.lanes : undefined,
           });
         }
+        // Only an owner or an admin is sent a lane list, so everyone else clears it.
+        setLaneList(Array.isArray(u?.lanes) ? (u.lanes as { id: string; label: string }[]) : []);
       })
       .catch(() => {});
   }, []);
@@ -1253,6 +1273,13 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   useEffect(() => {
     loadAllowance();
   }, [userEmail, loadAllowance]);
+
+  // A lane that is no longer offered (switched off, or removed) goes back to Auto instead of
+  // leaving the picker on a value the server would refuse.
+  useEffect(() => {
+    if (laneChoice === 'auto' || laneList.length === 0) return;
+    if (!laneList.some((l) => l.id === laneChoice)) setLaneChoice('auto');
+  }, [laneChoice, laneList]);
 
   // An invite link carries ?ref=code. Remember it until there is an account to credit, then claim
   // it exactly once; the server refuses a second claim from the same account.
@@ -2303,6 +2330,39 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     <span>{lang === 'ar' ? 'رفع ملف PDF' : 'Upload PDF Exercise'}</span>
                   </button>
                 </div>
+
+                {isAdmin && laneList.length > 0 && (
+                  <label
+                    className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                    title={
+                      lang === 'ar'
+                        ? 'اختار مين يجاوب على أسئلتك. تلقائي = السلسلة العادية.'
+                        : 'Pick which lane answers your own questions. Auto = the normal chain.'
+                    }
+                  >
+                    <span>{lang === 'ar' ? 'الموديل' : 'Model'}</span>
+                    <select
+                      value={laneChoice}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setLaneChoice(v);
+                        try {
+                          localStorage.setItem('mathmate_lane', v);
+                        } catch (_e) {
+                          // a blocked storage only costs the memory of this choice
+                        }
+                      }}
+                      className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-[11px] font-medium"
+                    >
+                      <option value="auto">{lang === 'ar' ? 'تلقائي' : 'Auto'}</option>
+                      {laneList.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
 
                 <button
                   type="button"
