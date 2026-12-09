@@ -2079,6 +2079,8 @@ Return ONLY valid JSON:
         }
         let material = '';
         let customText = '';
+        let historyRows: any[] = [];
+        let historyKinds: ('copy' | 'new')[] = [];
         if (source === 'courses') {
           const sheets = asArray(await rpcAs('exam_sheet_context', { p_course: courseId, p_limit: 10 }, false));
           if (!sheets.length) {
@@ -2107,7 +2109,17 @@ Return ONLY valid JSON:
           } catch (_e) {
             rows = [];
           }
-          const usable = rows.filter((r: any) => String(r?.question || '').trim().length > 15);
+          // One row per distinct question: the same question solved twice is one question, and a paper
+          // must not serve it twice.
+          const seenQ = new Set<string>();
+          const usable = rows.filter((r: any) => {
+            const text = String(r?.question || '').trim();
+            if (text.length < 16) return false;
+            const key = text.toLowerCase().replace(/\s+/g, ' ').slice(0, 300);
+            if (seenQ.has(key)) return false;
+            seenQ.add(key);
+            return true;
+          });
           if (usable.length < want) {
             return jsonResponse(
               {
@@ -2121,20 +2133,41 @@ Return ONLY valid JSON:
             );
           }
           // Newest first, then a shuffled pick from that window, so a repeat exam is not the same paper.
-          const pick = usable.slice(0, Math.max(want * 3, 12)).sort(() => Math.random() - 0.5).slice(0, want);
-          material = pick
-            .map((r: any, i: number) => {
-              const sol = typeof r.solution === 'string' ? r.solution : JSON.stringify(r.solution || {});
-              return `--- Solved question ${i + 1}\n${String(r.question || '').slice(0, 900)}\nWorked solution: ${String(sol).slice(0, 1400)}`;
-            })
-            .join('\n\n');
+          historyRows = usable.slice(0, Math.max(want * 3, 12)).sort(() => Math.random() - 0.5).slice(0, want);
+          // Each question is its own coin: copied from the student's solved question as it was written, or
+          // written fresh on the same material. The coin is per slot rather than a fixed split, and when
+          // there is more than one question the paper is made to hold at least one of each, so a mix is
+          // what a student actually gets.
+          historyKinds = historyRows.map((r: any) => {
+            // A stored question that came back mangled, with a broken character where the text was cut,
+            // is never copied: copying it verbatim would hand the student the broken version.
+            const clean = !String(r?.question || '').includes('\uFFFD');
+            return clean && Math.random() < 0.5 ? 'copy' : 'new';
+          });
+          const cleanIdx = historyRows
+            .map((r: any, i: number) => (String(r?.question || '').includes('\uFFFD') ? -1 : i))
+            .filter((i: number) => i >= 0);
+          if (want >= 2) {
+            if (cleanIdx.length && historyKinds.every((k) => k === 'new')) {
+              historyKinds[cleanIdx[Math.floor(Math.random() * cleanIdx.length)]] = 'copy';
+            }
+            if (historyKinds.every((k) => k === 'copy')) historyKinds[Math.floor(Math.random() * want)] = 'new';
+          }
         } else {
           customText = String((body as any).prompt || '').trim().slice(0, 600);
           if (customText.length < 10) {
             return jsonResponse({ error: 'Describe the exam you want in a sentence first.', code: 'no_prompt' }, 400);
           }
         }
-        const promptFor = (n: number) => {
+        const promptFor = (n: number, rows: any[] = [], kind: 'copy' | 'new' | null = null) => {
+          const refs = rows.length
+            ? rows
+                .map((r: any, i: number) => {
+                  const sol = typeof r.solution === 'string' ? r.solution : JSON.stringify(r.solution || {});
+                  return `--- Solved question ${i + 1}\n${String(r.question || '').slice(0, 900)}\nWorked solution: ${String(sol).slice(0, 1400)}`;
+                })
+                .join('\n\n')
+            : material;
           const sample = Array.from({ length: Math.min(n, 2) }, (_, i) => {
             const k = i + 1;
             return `Q${k}: the question\nO1: first option\nO2: second option\nO3: third option\nO4: fourth option\nC${k}: the number of the correct option, 1 to 4\nT${k}: the topic in English, 1 to 4 words\nTA${k}: the same topic in Egyptian colloquial Arabic, 1 to 4 words`;
@@ -2145,15 +2178,19 @@ Return ONLY valid JSON:
 
 Use ONLY the lecture sheet excerpts below. Every question must be answerable from this material, in the notation and method used there. If the material covers only part of a topic, stay inside what it covers.`
               : source === 'history'
-                ? `You are a mathematics tutor turning a student's own solved questions into a multiple-choice practice exam.
+                ? kind === 'copy'
+                  ? `You are writing the four options for questions this student has already solved on this app.
 
-Below are questions this student has already solved on this app, each with the worked solution that was given for it. Keep each question's problem as it stands, take the correct answer from its worked solution, and write the three wrong options as the answers a student reaches from common mistakes.`
+Each question below is theirs, exactly as they asked it, with the worked solution that was given. Keep every question exactly as it stands: do not reword it, shorten it, tidy its notation or add to it. Take the correct option from its worked solution, and write the three wrong options as the answers a student reaches from common mistakes.`
+                  : `You are a mathematics tutor writing new multiple-choice questions on the same material a student has already worked on.
+
+Below are questions this student has solved on this app with their worked solutions. Write new questions on that material, at that level, without reusing their wording.`
                 : `You are a mathematics tutor writing a multiple-choice practice exam from a student's own description of what they want to practise.
 
 The student asked for: "${customText}"
 
 Stay inside that request: the subject, the level and the style it names. If it names a course or a topic, use the standard university treatment of it.`;
-          return `${intro}${material ? '\n\n' + material : ''}
+          return `${intro}${refs ? '\n\n' + refs : ''}
 
 Write exactly ${n} question${n === 1 ? '' : 's'}. ${EXAM_LEVELS[level]}
 
@@ -2232,11 +2269,11 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
 
         // Every call asks for its own block of questions numbered from 1, so a top-up is the same
         // request as the first ask, only smaller.
-        const writePaper = async (compact: boolean, need: number, budgetMs: number) => {
+        const writePaper = async (compact: boolean, need: number, budgetMs: number, kind: 'copy' | 'new' | null, rows: any[]) => {
           const ask = compact
-            ? promptFor(need) +
+            ? promptFor(need, rows, kind) +
               `\n\nIMPORTANT: exactly ${need} block${need === 1 ? '' : 's'}, Q1 to Q${need}, each with O1 to O4, a C line, a T line and a TA line, and no other text.`
-            : promptFor(need);
+            : promptFor(need, rows, kind);
           const out = await runChain(ask, [{ text: ask }], false, requestedModel, false, { budgetMs });
           if (!out.text) return { questions: [] as any[], failed: out };
           return { questions: parseMcq(out.text, need), failed: null as any };
@@ -2250,22 +2287,52 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
         let lastFail: any = null;
         const writeStarted = Date.now();
         const WRITE_BUDGET_MS = 95000;
-        const fillTo = async (target: number) => {
+        // Collect up to `target` questions of one kind, asking again for just the missing ones when a
+        // reply comes back short. A copied question takes the student's own wording verbatim, whatever
+        // the writer sent back, so a paraphrase can never reach the paper.
+        const collect = async (target: number, kind: 'copy' | 'new' | null, rows: any[]): Promise<any[]> => {
+          const got: any[] = [];
           let round = 0;
-          while (pool.length < target && round < 6) {
-            const room = WRITE_BUDGET_MS - (Date.now() - writeStarted);
-            if (room < 15000) break;
-            const need = target - pool.length;
-            const out = await writePaper(round > 0, need, Math.min(room - 5000, CHAIN_BUDGET_MS));
+          while (got.length < target && round < 4) {
+            const left = WRITE_BUDGET_MS - (Date.now() - writeStarted);
+            if (left < 15000) break;
+            const need = target - got.length;
+            const batchRows = rows.slice(got.length, got.length + need);
+            const out = await writePaper(round > 0, need, Math.min(left - 5000, CHAIN_BUDGET_MS), kind, batchRows);
             if (out.failed) lastFail = out.failed;
-            if (out.questions.length) pool = pool.concat(out.questions);
+            out.questions.forEach((q: any, j: number) => {
+              const row = batchRows[j];
+              if (kind === 'copy' && row) q.question = String(row.question || '').trim().slice(0, 1200);
+              got.push(q);
+            });
             round++;
           }
+          return got.slice(0, target);
         };
-        await fillTo(want);
+        if (source === 'history' && historyRows.length) {
+          const copyRows = historyRows.filter((_: any, i: number) => historyKinds[i] === 'copy');
+          const newRows = historyRows.filter((_: any, i: number) => historyKinds[i] !== 'copy');
+          const copies = copyRows.length ? await collect(copyRows.length, 'copy', copyRows) : [];
+          const fresh = newRows.length ? await collect(newRows.length, 'new', historyRows) : [];
+          let ci = 0;
+          let ni = 0;
+          for (let i = 0; i < want; i++) {
+            const kind = historyKinds[i];
+            let q: any = null;
+            if (kind === 'copy' && ci < copies.length) q = copies[ci++];
+            else if (kind !== 'copy' && ni < fresh.length) q = fresh[ni++];
+            // A shortfall on one side is filled from the other, so the count still holds.
+            if (!q && ci < copies.length) q = copies[ci++];
+            if (!q && ni < fresh.length) q = fresh[ni++];
+            if (!q) break;
+            pool.push(q);
+          }
+        } else {
+          pool = await collect(want, null, []);
+        }
         // No lane answered at all, which is a busy chain rather than a bad paper.
         if (!pool.length && lastFail) return chainError(lastFail.attempts, lastFail.configured);
-        const paper = { questions: pool };
+        const paper = { questions: pool.map((q: any, i: number) => ({ ...q, n: i + 1 })) };
         // The model has a position habit: one paper came back with the right answer first every single
         // time. The options are shuffled here, so a student cannot learn to always pick the first one.
         const questions = paper.questions.map((q: any) => {
@@ -2325,9 +2392,8 @@ Return ONLY valid JSON matching this schema:
         // writer's own work and are not put through the check again: the check is a safety net, not the
         // source of truth. If the chain still cannot produce the whole paper it is refused, not sold.
         if (finalQuestions.length < want) {
-          pool = finalQuestions;
-          await fillTo(want);
-          finalQuestions = pool.slice(0, want).map((q: any, i: number) => ({ ...q, n: i + 1 }));
+          const extra = await collect(want - finalQuestions.length, source === 'history' ? 'new' : null, historyRows);
+          finalQuestions = finalQuestions.concat(extra).slice(0, want).map((q: any, i: number) => ({ ...q, n: i + 1 }));
         }
         if (finalQuestions.length < want) {
           return jsonResponse(
