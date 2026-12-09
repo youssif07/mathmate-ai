@@ -53,6 +53,8 @@ const Support = lazy(() => import('./Support'));
 const WeakTopics = lazy(() => import('./WeakTopics'));
 const Exam = lazy(() => import('./Exam'));
 const Papers = lazy(() => import('./Papers'));
+const SheetUpload = lazy(() => import('./SheetUpload'));
+const UploadReview = lazy(() => import('./UploadReview'));
 const PracticePasses = lazy(() => import('./PracticePasses'));
 const Universities = lazy(() => import('./Universities'));
 const ModelStatus = lazy(() => import('./ModelStatus'));
@@ -340,8 +342,8 @@ const ArMathBlock = ({ tex, depth = 0 }: { tex: string; depth?: number }) => {
   );
 };
 
-type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'exam' | 'papers' | 'inbox' | 'support' | 'admin' | 'users' | 'passes' | 'admins' | 'promos' | 'models' | 'universities';
-const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'exam', 'papers', 'inbox', 'support', 'admin', 'users', 'passes', 'admins', 'promos', 'models', 'universities'];
+type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'exam' | 'papers' | 'inbox' | 'support' | 'admin' | 'users' | 'passes' | 'uploads' | 'admins' | 'promos' | 'models' | 'universities';
+const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'exam', 'papers', 'inbox', 'support', 'admin', 'users', 'passes', 'uploads', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
@@ -1596,6 +1598,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
               { id: 'users', icon: Users, labelEn: 'Users', labelAr: 'المستخدمون' },
               { id: 'passes', icon: Timer, labelEn: 'Practice passes', labelAr: 'تصاريح التدريب' },
+              { id: 'uploads', icon: Upload, labelEn: 'Sheet uploads', labelAr: 'ملفات مرفوعة' },
               { id: 'admins', icon: ShieldCheck, labelEn: 'Admins', labelAr: 'المشرفون' },
               { id: 'promos', icon: Ticket, labelEn: 'Promo Codes', labelAr: 'أكواد الخصم' },
               { id: 'universities', icon: Building2, labelEn: 'Universities', labelAr: 'الجامعات' },
@@ -1606,7 +1609,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   ? isOwner
                   : item.id === 'users'
                     ? isAdmin
-                    : item.id === 'passes'
+                    : item.id === 'passes' || item.id === 'uploads'
                       ? isAdmin
                       : item.id === 'universities'
                       ? canProfessorKB
@@ -2875,6 +2878,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         )}
 
         {activeTab === 'courses' && (
+          <Suspense fallback={null}>
+            <SheetUpload lang={lang} />
+          </Suspense>
+        )}
+
+        {activeTab === 'courses' && (
           <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
             <AskProfessor
               role={role}
@@ -2893,6 +2902,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {activeTab === 'papers' && (
           <Suspense fallback={null}>
             <Papers lang={lang} />
+          </Suspense>
+        )}
+
+        {activeTab === 'uploads' && (
+          <Suspense fallback={null}>
+            <UploadReview lang={lang} />
           </Suspense>
         )}
 
