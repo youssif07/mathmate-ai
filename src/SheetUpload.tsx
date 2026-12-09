@@ -32,6 +32,11 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
 
   const [courses, setCourses] = useState<Course[]>([]);
   const [courseId, setCourseId] = useState('');
+  // The owner and admins may send a sheet for any university; a student only for his own, and the
+  // server checks that again. This state only decides which pickers the form shows.
+  const [staff, setStaff] = useState(false);
+  const [universities, setUniversities] = useState<{ id: string; name: string }[]>([]);
+  const [uniId, setUniId] = useState('');
   const [rows, setRows] = useState<Row[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -42,15 +47,34 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
     const { data: auth } = await db.auth.getUser();
     const uid = auth?.user?.id;
     if (!uid) return;
-    const { data: prof } = await db.from('profiles').select('university_id').eq('user_id', uid).maybeSingle();
-    const uni = (prof as any)?.university_id;
-    if (uni) {
-      const { data } = await db.from('courses').select('id, code, name').eq('university_id', uni).order('code');
-      setCourses((data as Course[]) || []);
+    const { data: prof } = await db.from('profiles').select('university_id, role').eq('user_id', uid).maybeSingle();
+    const role = String((prof as any)?.role || 'student');
+    const isStaff = role === 'owner' || role === 'admin';
+    setStaff(isStaff);
+    if (isStaff) {
+      const { data: unis } = await db.from('universities').select('id, name').order('name');
+      setUniversities((unis as { id: string; name: string }[]) || []);
+    } else {
+      const uni = (prof as any)?.university_id;
+      if (uni) {
+        setUniId(uni);
+        const { data } = await db.from('courses').select('id, code, name').eq('university_id', uni).order('code');
+        setCourses((data as Course[]) || []);
+      }
     }
     const { data: mine } = await db.rpc('my_uploads');
     setRows((mine as Row[]) || []);
   }, [db]);
+
+  // Staff pick the university first, then the course inside it.
+  const pickUniversity = async (id: string) => {
+    setUniId(id);
+    setCourseId('');
+    setCourses([]);
+    if (!id || !supabase) return;
+    const { data } = await db.from('courses').select('id, code, name').eq('university_id', id).order('code');
+    setCourses((data as Course[]) || []);
+  };
 
   useEffect(() => {
     void load();
@@ -142,6 +166,23 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
           )}
         </p>
         <div className="mt-3 space-y-3">
+          {staff && (
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              {t('University', 'الجامعة')}
+              <select
+                value={uniId}
+                onChange={(e) => void pickUniversity(e.target.value)}
+                className="mt-1 w-full min-h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              >
+                <option value="">{t('Pick a university', 'اختار جامعة')}</option>
+                {universities.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
             {t('Course', 'المقرر')}
             <select
