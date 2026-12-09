@@ -529,6 +529,60 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
       setEditingName(false);
     }
   };
+
+  // Change your own password. The current password is re-checked here before the new one is set,
+  // so a stolen open tab cannot lock the owner out. The rules match what the server enforces.
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pwCurrent, setPwCurrent] = useState('');
+  const [pwNew, setPwNew] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState('');
+  const [pwErr, setPwErr] = useState('');
+  const pwRule = (v: string) =>
+    v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9]/.test(v) && /[^A-Za-z0-9]/.test(v);
+  const savePassword = async () => {
+    if (!supabase || !userEmail) return;
+    setPwErr('');
+    setPwMsg('');
+    if (!pwRule(pwNew)) {
+      setPwErr(
+        lang === 'ar'
+          ? 'كلمة المرور لازم ٨ حروف على الأقل، وفيها حرف كبير وحرف صغير ورقم ورمز زي @'
+          : 'At least 8 characters, with a capital letter, a small letter, a number and a symbol like @.',
+      );
+      return;
+    }
+    if (pwNew !== pwConfirm) {
+      setPwErr(lang === 'ar' ? 'الكلمتين مش زي بعض' : 'The two passwords do not match.');
+      return;
+    }
+    setPwBusy(true);
+    const check = await supabase.auth.signInWithPassword({ email: userEmail, password: pwCurrent });
+    if (check.error) {
+      setPwBusy(false);
+      setPwErr(lang === 'ar' ? 'كلمة المرور الحالية غلط' : 'That is not your current password.');
+      return;
+    }
+    const upd = await supabase.auth.updateUser({ password: pwNew });
+    setPwBusy(false);
+    if (upd.error) {
+      const raw = String(upd.error.message || '');
+      setPwErr(
+        /weak|at least|character/i.test(raw)
+          ? lang === 'ar'
+            ? 'كلمة المرور ضعيفة: ٨ حروف على الأقل، وحرف كبير وحرف صغير ورقم ورمز زي @'
+            : 'That password is too weak: 8 characters minimum, with a capital, a small letter, a number and a symbol like @.'
+          : raw,
+      );
+      return;
+    }
+    setPwCurrent('');
+    setPwNew('');
+    setPwConfirm('');
+    setPwOpen(false);
+    setPwMsg(lang === 'ar' ? 'اتغيرت كلمة المرور.' : 'Your password has been changed.');
+  };
   useEffect(() => {
     if (!userEmail || !isSupabaseConfigured || !supabase) {
       setAskUnread(0);
@@ -1893,6 +1947,76 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                 {lang === 'ar' ? 'ابدأ حل مسألة الآن' : 'Open AI Math Solver'}
               </button>
             </div>
+
+            {userEmail && (
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500 uppercase font-semibold">
+                      {lang === 'ar' ? 'كلمة المرور' : 'Password'}
+                    </p>
+                    <p className="text-sm mt-1 text-slate-700 dark:text-slate-300">
+                      {pwMsg || (lang === 'ar' ? 'غيّر كلمة المرور بتاعتك في أي وقت.' : 'Change your password whenever you like.')}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setPwOpen((v) => !v);
+                      setPwErr('');
+                      setPwMsg('');
+                    }}
+                    className="shrink-0 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    {pwOpen
+                      ? lang === 'ar' ? 'إلغاء' : 'Cancel'
+                      : lang === 'ar' ? 'تغيير كلمة المرور' : 'Change password'}
+                  </button>
+                </div>
+                {pwOpen && (
+                  <div className="mt-4 space-y-2 max-w-md">
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={pwCurrent}
+                      onChange={(e) => setPwCurrent(e.target.value)}
+                      placeholder={lang === 'ar' ? 'كلمة المرور الحالية' : 'Current password'}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={pwNew}
+                      onChange={(e) => setPwNew(e.target.value)}
+                      placeholder={lang === 'ar' ? 'كلمة المرور الجديدة' : 'New password'}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={pwConfirm}
+                      onChange={(e) => setPwConfirm(e.target.value)}
+                      placeholder={lang === 'ar' ? 'كلمة المرور الجديدة تاني' : 'New password again'}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      {lang === 'ar'
+                        ? '٨ حروف على الأقل، وحرف كبير وحرف صغير ورقم ورمز زي @'
+                        : 'At least 8 characters, with a capital letter, a small letter, a number and a symbol like @.'}
+                    </p>
+                    {pwErr && <p className="text-[11px] text-red-600">{pwErr}</p>}
+                    <button
+                      onClick={() => void savePassword()}
+                      disabled={pwBusy || !pwCurrent || !pwNew || !pwConfirm}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold disabled:opacity-50"
+                    >
+                      {pwBusy
+                        ? lang === 'ar' ? 'جاري الحفظ…' : 'Saving…'
+                        : lang === 'ar' ? 'احفظ كلمة المرور' : 'Save password'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-4">
               <div className="text-3xl" aria-hidden="true">🔥</div>

@@ -3001,10 +3001,18 @@ Return ONLY valid JSON:
     }
     // Moderation gates, before any provider is touched: a banned address cannot reach a model at
     // all, and a banned account cannot solve even with a valid session.
+    // A client can send any x-forwarded-for it likes, and a proxy appends rather than replaces, so
+    // the last entry is the address our own edge saw and the first is whatever the caller chose to
+    // write. Reading the first one let a caller pick a fresh fake address per request, which resets
+    // the per-IP guest trial and steps around an IP ban.
+    const forwardedFor = (req.headers.get('x-forwarded-for') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     const clientIp = (
-      req.headers.get('cf-connecting-ip') ||
-      (req.headers.get('x-forwarded-for') || '').split(',')[0] ||
-      ''
+      forwardedFor.length
+        ? forwardedFor[forwardedFor.length - 1]
+        : req.headers.get('cf-connecting-ip') || ''
     ).trim();
     if (clientIp) {
       try {
