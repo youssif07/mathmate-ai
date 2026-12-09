@@ -68,7 +68,6 @@ const fmtDate = (iso: string | null) => {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 };
 
-const limitLabel = (r: Row, ar = false) => (r.effective_limit < 0 ? (ar ? 'غير محدود' : 'Unlimited') : String(r.effective_limit));
 
 const UI_RANK: Record<string, number> = { owner: 4, admin: 3, professor: 2, student: 1 };
 
@@ -205,33 +204,28 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   };
 
   const setLimit = (r: Row) => {
+    // This button adds solves once. It is not a daily allowance: an account's daily top-up is always
+    // its own tier, so a one-off gift cannot keep paying itself out every day.
     const raw = (draft[r.user_id] ?? '').trim().toLowerCase();
     if (!raw) {
-      setErr('Enter a daily limit, or the word "unlimited".');
+      setErr('Enter how many solves to add, for example 25.');
       return;
     }
-    const unlimited = raw === 'unlimited' || raw === 'none' || raw === 'no limit' || raw === '∞';
     const n = Number(raw);
-    if (!unlimited && !Number.isFinite(n)) {
-      setErr('Enter a whole number for the daily limit, or the word "unlimited".');
+    if (!Number.isFinite(n) || Math.trunc(n) <= 0) {
+      setErr('Enter a whole number of solves to add, for example 25.');
       return;
     }
-    const requested = unlimited ? -1 : Math.trunc(n);
-    // Zero is a real setting (it pauses someone), but it is never what an admin means to do quietly.
-    if (requested === 0) {
-      if (!window.confirm(`Set ${r.email}'s daily limit to 0? They cannot solve anything at all until you raise it again.`)) return;
-    }
+    const requested = Math.trunc(n);
     // The database caps this at 1,000 as well; saying so here means nobody is surprised by what lands.
     const value = requested > 1000 ? 1000 : requested;
     if (requested > 1000) {
-      if (!window.confirm(`${requested} is above the 1,000-a-day ceiling, so it will be saved as 1,000. Continue?`)) return;
+      if (!window.confirm(`${requested} is above the 1,000 ceiling, so it will be added as 1,000. Continue?`)) return;
     }
     void run(
       r.user_id + ':limit',
       () => supabase!.rpc('admin_set_limit', { target_user: r.user_id, new_limit: value }),
-      value < 0
-        ? `Daily limit for ${r.email} removed: unlimited solves.`
-        : `Daily limit for ${r.email} set to ${value}. It applies to their next question.`
+      `${value} solves added to ${r.email} once. Their daily allowance stays at their tier.`
     );
   };
 
@@ -550,8 +544,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                   <th className="text-left px-2 py-2 font-semibold">{t('Role', 'الدور')}</th>
                   <th className="text-left px-2 py-2 font-semibold">{t('Tier', 'الفئة')}</th>
                   <th className="text-left px-2 py-2 font-semibold">{t('Used today', 'المستخدم اليوم')}</th>
-                  <th className="text-left px-2 py-2 font-semibold">{t('Daily limit', 'الحد اليومي')}</th>
-                  <th className="text-left px-2 py-2 font-semibold">{t('Remaining', 'المتبقي')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Per day', 'يوميًا')}</th>
+                  <th className="text-left px-2 py-2 font-semibold">{t('Balance', 'الرصيد')}</th>
                   <th className="text-left px-2 py-2 font-semibold">{t('Joined', 'تاريخ الانضمام')}</th>
                   <th className="text-left px-2 py-2 font-semibold">{t('Last active', 'آخر نشاط')}</th>
                   <th className="text-left px-2 py-2 font-semibold">{t('Status', 'الحالة')}</th>
@@ -602,12 +596,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                     <td className="px-2 py-2 capitalize">{r.role}</td>
                     <td className="px-2 py-2 capitalize">{r.tier}</td>
                     <td className="px-2 py-2">{r.solves_today}</td>
-                    <td className="px-2 py-2">
-                      {limitLabel(r, ar)}
-                      {r.override_limit !== null && (
-                        <span className="ml-1 text-[10px] text-indigo-600 font-semibold">{t('override', 'استثناء')}</span>
-                      )}
-                    </td>
+                    <td className="px-2 py-2">{r.tier_limit < 0 ? t('Unlimited', 'غير محدود') : r.tier_limit}</td>
                     <td className="px-2 py-2 font-semibold text-slate-800 dark:text-slate-200">
                       {r.effective_limit < 0 ? t('Unlimited', 'غير محدود') : ar ? `${Math.max(0, r.remaining)} متبقي` : `${Math.max(0, r.remaining)} left`}
                       {r.bonus > 0 && (
@@ -634,7 +623,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                         <input
                           value={draft[r.user_id] ?? ''}
                           onChange={(e) => setDraft((d) => ({ ...d, [r.user_id]: e.target.value }))}
-                          placeholder={t('limit / unlimited', 'حد / غير محدود')}
+                          placeholder={t('solves to add', 'عدد الحلول')}
                           inputMode="text"
                           className="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
@@ -643,7 +632,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                           disabled={busy === r.user_id + ':limit'}
                           className="px-2 py-1 rounded bg-indigo-600 text-white font-semibold disabled:opacity-50"
                         >
-                          {t('Set limit', 'تعيين الحد')}
+                          {t('Add solves', 'أضف حلول')}
                         </button>
                         <button
                           onClick={() => resetUsage(r)}
@@ -962,7 +951,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                   [t('Solves total', 'إجمالي الحلول'), String(detail.solves_total ?? 0)],
                   [t('Last solve', 'آخر حل'), detail.last_solve_at ? new Date(detail.last_solve_at).toLocaleString() : '—'],
                   [t('Last IP', 'آخر IP'), String(detail.last_ip || '—')],
-                  [t('Daily limit override', 'حد مخصص'), detail.profile?.daily_limit_override == null ? t('none', 'لا يوجد') : String(detail.profile.daily_limit_override)],
+                  [t('Leftover one-time override', 'استثناء قديم'), detail.profile?.daily_limit_override == null ? t('none', 'لا يوجد') : String(detail.profile.daily_limit_override)],
                   [t('Bonus solves', 'حلول إضافية'), String(detail.profile?.bonus_solves ?? 0)],
                   [t('Solve balance', 'رصيد الحلول'), detail.profile?.solve_balance == null ? '—' : String(detail.profile.solve_balance)],
                   [t('Referral code', 'كود الإحالة'), String(detail.profile?.referral_code || '—')],
