@@ -5,6 +5,11 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
+// A password-recovery link lands as #access_token=...&type=recovery, and Supabase Auth clears that
+// hash once it has read it. Keep a copy from before the client starts, so the sign-in screen can
+// still tell a recovery link (or an expired one) from an ordinary visit.
+export const INITIAL_HASH = typeof window === 'undefined' ? '' : String(window.location.hash || '');
+
 // One sentence the app shows when the session cannot be recovered.
 export const SESSION_EXPIRED_MESSAGE = 'Your session expired. Please sign in again.';
 

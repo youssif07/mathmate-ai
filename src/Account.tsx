@@ -37,6 +37,9 @@ export default function Account({ email, name, onNameSaved }: Props) {
   const [pwBusy, setPwBusy] = useState(false);
   const [pwMsg, setPwMsg] = useState('');
   const [pwErr, setPwErr] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetMsg, setResetMsg] = useState('');
+  const [resetErr, setResetErr] = useState('');
 
   useEffect(() => {
     setNameDraft(name || '');
@@ -133,6 +136,32 @@ export default function Account({ email, name, onNameSaved }: Props) {
 
   const pwRule = (v: string) =>
     v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9]/.test(v) && /[^A-Za-z0-9]/.test(v);
+
+  // A student who cannot remember the current password gets the same emailed reset link the sign-in
+  // screen offers; the answer never says whether the address exists.
+  const sendResetLink = async () => {
+    if (!supabase || !liveEmail) return;
+    setResetErr('');
+    setResetMsg('');
+    setResetBusy(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(liveEmail, {
+      redirectTo: window.location.origin + window.location.pathname,
+    });
+    setResetBusy(false);
+    if (error) {
+      const raw = String(error.message || error);
+      const secs = (raw.match(/after (\d+) seconds?/i) || [])[1];
+      if (secs || /rate limit|too many/i.test(raw)) {
+        setResetErr(secs ? `Too many requests. Try again in ${secs} seconds.` : 'Too many requests. Try again in a minute.');
+      } else {
+        setResetErr('Could not send the reset email right now. Try again in a moment.');
+      }
+      return;
+    }
+    setResetMsg(
+      'A reset link is on its way to ' + liveEmail + '. It works once, and it expires in an hour.',
+    );
+  };
 
   const savePassword = async () => {
     if (!supabase || !liveEmail) return;
@@ -280,6 +309,17 @@ export default function Account({ email, name, onNameSaved }: Props) {
           >
             {pwBusy ? 'Saving…' : 'Save password'}
           </button>
+          <div className="pt-1">
+            <button
+              onClick={() => void sendResetLink()}
+              disabled={resetBusy || !liveEmail}
+              className="text-[12px] text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50"
+            >
+              {resetBusy ? 'Sending…' : 'Forgot your current password? Send a reset link to your email'}
+            </button>
+            {resetMsg && <p className="text-[12px] text-emerald-600 mt-1">{resetMsg}</p>}
+            {resetErr && <p className="text-[12px] text-red-600 mt-1">{resetErr}</p>}
+          </div>
         </div>
       </div>
     </div>

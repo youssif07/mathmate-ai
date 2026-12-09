@@ -1,11 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { supabase, isSupabaseConfigured } from './lib/supabase';
+import { supabase, isSupabaseConfigured, INITIAL_HASH } from './lib/supabase';
 import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma, User } from 'lucide-react';
 import { CREDIT, CREDIT_SHORT } from './credit';
 
 interface AuthGateProps {
   children: (props: { email: string; role: string; roleReady?: boolean; signOut: () => Promise<void> }) => React.ReactNode;
 }
+
+// The same rule the provider enforces, written once so the reset screen shows what it will accept.
+const PW_RULE =
+  'At least 8 characters, with a capital letter, a small letter, a number and a symbol like @.';
+const pwOk = (v: string) =>
+  v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9]/.test(v) && /[^A-Za-z0-9]/.test(v);
+
+// A recovery link arrives as #access_token=...&type=recovery; an expired or reused one arrives as
+// #error=...&error_code=otp_expired. Both are read once, before the client clears the hash.
+const CAME_FROM_RECOVERY_LINK = /type=recovery/.test(INITIAL_HASH);
+const LINK_EXPIRED = /error_code=otp_expired|error_code=access_denied/.test(INITIAL_HASH);
 
 /**
  * Wraps the app: shows a sign-in screen until Supabase Auth has a session, then hands the
@@ -19,13 +30,21 @@ export default function AuthGate({ children }: AuthGateProps) {
   // False until the database has answered with the role, so a deep link is not judged too early.
   const [roleReady, setRoleReady] = useState(false);
   const [checking, setChecking] = useState(true);
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [mode, setMode] = useState<'login' | 'signup' | 'forgot' | 'reset'>(
+    CAME_FROM_RECOVERY_LINK ? 'reset' : 'login',
+  );
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    LINK_EXPIRED ? 'That link has expired or was already used. Request a new one with Forgot password.' : null,
+  );
+  const [resetPw, setResetPw] = useState('');
+  const [resetPw2, setResetPw2] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -107,6 +126,85 @@ export default function AuthGate({ children }: AuthGateProps) {
     if (error) setError(error.message);
   };
 
+  // Forgot password: the provider sends the link, and its answer is the same whether or not the
+  // address has an account, so the screen can never be used to find out who is registered.
+  const requestReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    const { error: sendError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}${window.location.pathname}`,
+    });
+    setBusy(false);
+    if (sendError) {
+      const raw = String(sendError.message || sendError);
+      const secs = (raw.match(/after (\d+) seconds?/i) || [])[1];
+      if (secs || /rate limit|too many/i.test(raw)) {
+        setError(
+          secs
+            ? `Too many requests. Try again in ${secs} seconds.`
+            : 'Too many requests. Try again in a minute.',
+        );
+        return;
+      }
+      if (/email not confirmed|not confirmed/i.test(raw)) {
+        setError('Confirm your email first: open the confirmation link we sent you, then sign in.');
+        return;
+      }
+      setError('Could not send the reset email right now. Try again in a moment.');
+      return;
+    }
+    setNotice(
+      'If that address has an account here, a reset link is on its way. It works once, and it expires in an hour.',
+    );
+  };
+
+  // The link from the email leaves a short-lived recovery session, and the new password is written
+  // through that session. Signing out afterwards makes the next sign-in prove the new password.
+  const saveNewPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    setResetError(null);
+    if (!pwOk(resetPw)) {
+      setResetError(PW_RULE);
+      return;
+    }
+    if (resetPw !== resetPw2) {
+      setResetError('The two passwords do not match.');
+      return;
+    }
+    setResetBusy(true);
+    const { error: updError } = await supabase.auth.updateUser({ password: resetPw });
+    if (updError) {
+      setResetBusy(false);
+      const raw = String(updError.message || updError);
+      if (/session|expired|jwt/i.test(raw)) {
+        setResetError('This reset link has expired. Request a new one with Forgot password.');
+      } else if (/weak|at least|character/i.test(raw)) {
+        setResetError('That password is too weak: ' + PW_RULE);
+      } else if (/different from the old|same password/i.test(raw)) {
+        setResetError('That is your current password. Type a different one.');
+      } else {
+        setResetError(raw);
+      }
+      return;
+    }
+    await supabase.auth.signOut();
+    setResetBusy(false);
+    setResetPw('');
+    setResetPw2('');
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // the hash can stay; signing in still works
+    }
+    setMode('login');
+    setPassword('');
+    setNotice('Your password is changed. Sign in with the new one.');
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase) return;
@@ -176,12 +274,154 @@ export default function AuthGate({ children }: AuthGateProps) {
     );
   }
 
+  if (mode === 'reset') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950 px-4">
+        <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-6">
+          <div className="flex items-center gap-2 mb-1">
+            <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center">
+              <Sigma className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <div className="text-base font-bold text-slate-900 dark:text-slate-100">MathMate AI</div>
+              <div className="text-[11px] text-slate-500">Professor-Style Math Tutor</div>
+            </div>
+          </div>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-4">Set a new password.</p>
+          <p className="text-[11px] text-slate-500 mt-1">{PW_RULE}</p>
+          <form onSubmit={saveNewPassword} className="space-y-3 mt-4">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">New password</span>
+              <div className="mt-1 flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2">
+                <Lock className="w-4 h-4 text-slate-400" />
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={resetPw}
+                  onChange={(e) => setResetPw(e.target.value)}
+                  className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
+                  placeholder="New password"
+                />
+              </div>
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">New password again</span>
+              <div className="mt-1 flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2">
+                <Lock className="w-4 h-4 text-slate-400" />
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={resetPw2}
+                  onChange={(e) => setResetPw2(e.target.value)}
+                  className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
+                  placeholder="New password again"
+                />
+              </div>
+            </label>
+            {resetError && (
+              <div className="flex items-start gap-2 text-xs text-red-600 dark:text-red-400">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{resetError}</span>
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={resetBusy}
+              className="w-full rounded-xl bg-indigo-600 text-white text-sm font-semibold py-2.5 hover:bg-indigo-700 disabled:opacity-60 flex items-center justify-center gap-2"
+            >
+              {resetBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+              Save new password
+            </button>
+          </form>
+          <button
+            type="button"
+            onClick={() => {
+              setResetError(null);
+              setMode('login');
+              setNotice(null);
+            }}
+            className="mt-3 w-full text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+          >
+            Back to sign in
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (guest && !session) {
     return <>{children({ email: '', role: 'guest', signOut: async () => setGuest(false) })}</>;
   }
 
   if (session) {
     return <>{children({ email: session.user?.email || '', role, roleReady, signOut })}</>;
+  }
+
+  if (mode === 'forgot') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950 px-4">
+        <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-6">
+          <div className="flex items-center gap-2 mb-1">
+            <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center">
+              <Sigma className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <div className="text-base font-bold text-slate-900 dark:text-slate-100">MathMate AI</div>
+              <div className="text-[11px] text-slate-500">Professor-Style Math Tutor</div>
+            </div>
+          </div>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-4">Forgot your password?</p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            Type the email you use here and we will send you a link to set a new password.
+          </p>
+          <form onSubmit={requestReset} className="space-y-3 mt-4">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Email</span>
+              <div className="mt-1 flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2">
+                <Mail className="w-4 h-4 text-slate-400" />
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
+                  placeholder="you@university.edu"
+                />
+              </div>
+            </label>
+            {error && (
+              <div className="flex items-start gap-2 text-xs text-red-600 dark:text-red-400">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
+            {notice && <div className="text-xs text-emerald-600 dark:text-emerald-400">{notice}</div>}
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full rounded-xl bg-indigo-600 text-white text-sm font-semibold py-2.5 hover:bg-indigo-700 disabled:opacity-60 flex items-center justify-center gap-2"
+            >
+              {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+              Send reset link
+            </button>
+          </form>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('login');
+              setError(null);
+              setNotice(null);
+            }}
+            className="mt-3 w-full text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+          >
+            Back to sign in
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -278,12 +518,12 @@ export default function AuthGate({ children }: AuthGateProps) {
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={8}
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full bg-transparent text-sm outline-none text-slate-900 dark:text-slate-100"
-                placeholder="At least 6 characters"
+                placeholder={mode === 'login' ? 'Your password' : '8+ with a capital, a number and a symbol'}
               />
             </div>
           </label>
@@ -316,6 +556,18 @@ export default function AuthGate({ children }: AuthGateProps) {
           className="mt-3 w-full text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
         >
           {mode === 'login' ? 'No account yet? Create one' : 'Already have an account? Sign in'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMode('forgot');
+            setError(null);
+            setNotice(null);
+          }}
+          className="mt-2 w-full text-xs text-slate-500 dark:text-slate-400 hover:underline"
+        >
+          Forgot password?
         </button>
 
         <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
