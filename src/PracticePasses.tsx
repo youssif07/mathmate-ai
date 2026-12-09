@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Clock, Hourglass, RefreshCw, Timer, X } from 'lucide-react';
+import { Check, Clock, Hourglass, Pencil, RefreshCw, Timer, X } from 'lucide-react';
 import { supabase } from './lib/supabase';
 
 type Row = {
@@ -10,12 +10,14 @@ type Row = {
   note: string | null;
   requested_minutes: number;
   granted_minutes: number | null;
-  status: 'pending' | 'active' | 'declined' | 'ended';
+  status: 'pending' | 'active' | 'declined' | 'cancelled' | 'ended';
   requested_at: string;
   starts_at: string | null;
   ends_at: string | null;
   remaining_seconds: number;
   decided_note: string | null;
+  ended_kind: string | null;
+  ended_at: string | null;
 };
 
 const duration = (mins: number, ar: boolean) => {
@@ -39,12 +41,15 @@ const left = (s: number) => {
   return `${m}m`;
 };
 
+// A request is not a chat message: this cadence keeps the list fresh without hammering the database.
+const POLL_MS = 45000;
+
 /**
  * Practice passes: a student asks for a stretch of exam practice, the owner or an admin approves a
  * duration here, and until it runs out every paper that student starts costs nothing. The window is
- * kept on the server; this page only decides it and shows it.
+ * kept on the server; this page only decides it, shows it, and lets the owner cut it short.
  */
-export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
+export default function PracticePasses({ lang = 'en', isOwner = false }: { lang?: 'en' | 'ar'; isOwner?: boolean }) {
   const ar = lang === 'ar';
   const t = (en: string, a: string) => (ar ? a : en);
   const db = supabase as NonNullable<typeof supabase>;
@@ -52,6 +57,8 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
   const [rows, setRows] = useState<Row[]>([]);
   const [custom, setCustom] = useState<Record<string, string>>({});
   const [decideNote, setDecideNote] = useState<Record<string, string>>({});
+  const [edit, setEdit] = useState<Record<string, string>>({});
+  const [confirmEnd, setConfirmEnd] = useState('');
   const [busyId, setBusyId] = useState('');
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
@@ -69,6 +76,22 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  // Refresh while the tab is visible, pause when it is hidden, catch up the moment it comes back, and
+  // stop when the page is left.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, POLL_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [load]);
 
   // The countdowns are the server's remaining_seconds, ticked down locally so the page does not have
@@ -94,11 +117,67 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
       setNote(
         approve
           ? t(
-              `${row.name} has ${duration(minutes || row.requested_minutes, false)} of free practice now.`,
-              `${row.name} عنده ${duration(minutes || row.requested_minutes, true)} تدريب مجاني دلوقتي.`,
+              `${row.name} has ${duration(minutes || row.requested_minutes, false)} of free practice now, and a message in their inbox.`,
+              `${row.name} عنده ${duration(minutes || row.requested_minutes, true)} تدريب مجاني دلوقتي، ووصلته رسالة في صندوقه.`,
             )
-          : t(`Request from ${row.name} declined.`, `تم رفض طلب ${row.name}.`),
+          : t(`Request from ${row.name} declined, and they were told.`, `تم رفض طلب ${row.name}، ووصلته رسالة.`),
       );
+      await load();
+    }
+    setBusyId('');
+  };
+
+  const cancel = async (row: Row) => {
+    if (!supabase) return;
+    setBusyId(row.id);
+    setErr('');
+    setNote('');
+    const r = await db.rpc('cancel_practice_pass', {
+      p_id: row.id,
+      p_note: (decideNote[row.id] || '').trim() || null,
+    });
+    if (r.error) setErr(r.error.message);
+    else {
+      setNote(t(`Cancelled for ${row.name}.`, `اتلغى لـ ${row.name}.`));
+      setConfirmEnd('');
+      await load();
+    }
+    setBusyId('');
+  };
+
+  const endNow = async (row: Row) => {
+    if (!supabase) return;
+    setBusyId(row.id);
+    setErr('');
+    setNote('');
+    const r = await db.rpc('end_practice_pass', {
+      p_id: row.id,
+      p_note: (decideNote[row.id] || '').trim() || null,
+    });
+    if (r.error) setErr(r.error.message);
+    else {
+      setNote(t(`Ended for ${row.name}. The next paper is charged again.`, `اتوقّف لـ ${row.name}. الامتحان الجاي بيتحسب تاني.`));
+      setConfirmEnd('');
+      await load();
+    }
+    setBusyId('');
+  };
+
+  const saveMinutes = async (row: Row) => {
+    if (!supabase) return;
+    const m = Math.floor(Number(edit[row.id] || 0));
+    if (!m || m < 15) {
+      setErr(t('Type a number of minutes, 15 or more.', 'اكتب عدد دقايق ١٥ أو أكتر.'));
+      return;
+    }
+    setBusyId(row.id);
+    setErr('');
+    setNote('');
+    const r = await db.rpc('set_practice_pass_minutes', { p_id: row.id, p_minutes: Math.min(480, m) });
+    if (r.error) setErr(r.error.message);
+    else {
+      setNote(t(`Now ${duration(Math.min(480, m), false)} from when it started.`, `بقت ${duration(Math.min(480, m), true)} من وقت ما بدأت.`));
+      setEdit((prev) => ({ ...prev, [row.id]: '' }));
       await load();
     }
     setBusyId('');
@@ -107,6 +186,7 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
   const pending = rows.filter((r) => r.status === 'pending');
   const decided = rows.filter((r) => r.status !== 'pending');
   const card = 'rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4';
+  const smallBtn = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50';
 
   return (
     <div className="space-y-4" dir={ar ? 'rtl' : 'ltr'}>
@@ -125,8 +205,8 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
 
       <p className="text-[11px] text-slate-500">
         {t(
-          'A student asks for practice time from the exam page. Approve it with a duration and every exam they start until it runs out costs no solves. The window is enforced on the server, so it ends on time even if the page stays open.',
-          'الطالب بيطلب وقت تدريب من صفحة الامتحان. وافق بمدة، وكل امتحان يبدأه لحد ما المدة تخلص مش بيكلّف حلول. المدة محسوبة على السيرفر، فبتخلص في وقتها حتى لو الصفحة فضلت مفتوحة.',
+          'A student asks for practice time from the exam page. Approve it with a duration and every exam they start until it runs out costs no solves. The window is enforced on the server, so it ends on time even if the page stays open. The student gets a message in their inbox either way, and the list below keeps itself up to date.',
+          'الطالب بيطلب وقت تدريب من صفحة الامتحان. وافق بمدة، وكل امتحان يبدأه لحد ما المدة تخلص مش بيكلّف حلول. المدة محسوبة على السيرفر، فبتخلص في وقتها حتى لو الصفحة فضلت مفتوحة. الطالب بتوصله رسالة في صندوقه في الحالتين، والقائمة بتتحدث لوحدها.',
         )}
       </p>
 
@@ -149,9 +229,7 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
 
         {!pending.length && (
           <div className={card}>
-            <p className="text-xs text-slate-500">
-              {t('No requests waiting right now.', 'مفيش طلبات مستنية دلوقتي.')}
-            </p>
+            <p className="text-xs text-slate-500">{t('No requests waiting right now.', 'مفيش طلبات مستنية دلوقتي.')}</p>
           </div>
         )}
 
@@ -161,8 +239,7 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
               <div className="min-w-0">
                 <p className="text-sm font-bold">{row.name}</p>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {t('asked for', 'طالب')} <strong>{duration(row.requested_minutes, ar)}</strong> ·{' '}
-                  {stamp(row.requested_at)}
+                  {t('asked for', 'طالب')} <strong>{duration(row.requested_minutes, ar)}</strong> · {stamp(row.requested_at)}
                   {row.course_code ? ` · ${row.course_code}` : ''}
                 </p>
               </div>
@@ -183,7 +260,7 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
                   key={m}
                   onClick={() => void decide(row, true, m)}
                   disabled={busyId === row.id}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                  className={smallBtn + ' bg-emerald-600 text-white'}
                 >
                   <Check className="w-3.5 h-3.5" />
                   {t(`Approve ${duration(m, false)}`, `وافق ${duration(m, true)}`)}
@@ -212,7 +289,7 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
                     void decide(row, true, Math.min(480, m));
                   }}
                   disabled={busyId === row.id}
-                  className="rounded-lg border border-emerald-600 text-emerald-700 dark:text-emerald-400 px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                  className={smallBtn + ' border border-emerald-600 text-emerald-700 dark:text-emerald-400'}
                 >
                   {t('Approve custom', 'وافق بمدة مخصصة')}
                 </button>
@@ -223,17 +300,26 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
               <input
                 value={decideNote[row.id] || ''}
                 onChange={(e) => setDecideNote((prev) => ({ ...prev, [row.id]: e.target.value }))}
-                placeholder={t('Note back to the student (optional)', 'ملاحظة للطالب (اختياري)')}
+                placeholder={t('Note to the student (optional, goes in the message)', 'ملاحظة للطالب (اختياري، بتوصل في الرسالة)')}
                 className="flex-1 min-w-[12rem] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs"
               />
               <button
                 onClick={() => void decide(row, false, null)}
                 disabled={busyId === row.id}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                className={smallBtn + ' border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400'}
               >
                 <X className="w-3.5 h-3.5" />
                 {t('Decline', 'ارفض')}
               </button>
+              {isOwner && (
+                <button
+                  onClick={() => void cancel(row)}
+                  disabled={busyId === row.id}
+                  className={smallBtn + ' border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'}
+                >
+                  {t('Cancel the request', 'الغي الطلب')}
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -250,29 +336,84 @@ export default function PracticePasses({ lang = 'en' }: { lang?: 'en' | 'ar' }) 
           const running = row.status === 'active' && row.ends_at && Date.parse(row.ends_at) > now;
           const mins = row.granted_minutes || row.requested_minutes;
           return (
-            <div key={row.id} className={card + ' flex flex-wrap items-center justify-between gap-2'}>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold">{row.name}</p>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {duration(mins, ar)}
-                  {row.course_code ? ` · ${row.course_code}` : ''} · {stamp(row.requested_at)}
-                  {row.decided_note ? ` · ${row.decided_note}` : ''}
-                </p>
+            <div key={row.id} className={card + ' space-y-3'}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">{row.name}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {duration(mins, ar)}
+                    {row.course_code ? ` · ${row.course_code}` : ''} · {stamp(row.requested_at)}
+                    {row.decided_note ? ` · ${row.decided_note}` : ''}
+                  </p>
+                </div>
+                {running ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold px-2 py-0.5">
+                    <Hourglass className="w-3 h-3" />
+                    {t('running,', 'شغال،')} {left(row.remaining_seconds)} {t('left', 'باقي')}
+                  </span>
+                ) : row.status === 'declined' ? (
+                  <span className="rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 text-[10px] font-bold px-2 py-0.5">
+                    {t('declined', 'مرفوض')}
+                  </span>
+                ) : row.status === 'cancelled' ? (
+                  <span className="rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold px-2 py-0.5">
+                    {t('cancelled', 'ملغي')} {stamp(row.ended_at)}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold px-2 py-0.5">
+                    <Clock className="w-3 h-3" />
+                    {row.ended_kind === 'ended' ? t('ended early', 'اتوقّف بدري') : t('ended', 'خلص')} {stamp(row.ends_at)}
+                  </span>
+                )}
               </div>
-              {running ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold px-2 py-0.5">
-                  <Hourglass className="w-3 h-3" />
-                  {t('running,', 'شغال،')} {left(row.remaining_seconds)} {t('left', 'باقي')}
-                </span>
-              ) : row.status === 'declined' ? (
-                <span className="rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 text-[10px] font-bold px-2 py-0.5">
-                  {t('declined', 'مرفوض')}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold px-2 py-0.5">
-                  <Clock className="w-3 h-3" />
-                  {t('ended', 'خلص')} {stamp(row.ends_at)}
-                </span>
+
+              {running && isOwner && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-slate-800 pt-2">
+                  {confirmEnd === row.id ? (
+                    <>
+                      <button
+                        onClick={() => void endNow(row)}
+                        disabled={busyId === row.id}
+                        className={smallBtn + ' bg-rose-600 text-white'}
+                      >
+                        {t('Yes, end it now', 'أيوه، وقّفه دلوقتي')}
+                      </button>
+                      <button onClick={() => setConfirmEnd('')} className="text-xs font-semibold text-slate-500">
+                        {t('Keep it running', 'سيبه شغال')}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmEnd(row.id)}
+                      className={smallBtn + ' border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400'}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      {t('End now', 'وقّفه دلوقتي')}
+                    </button>
+                  )}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={15}
+                      max={480}
+                      step={15}
+                      value={edit[row.id] || ''}
+                      onChange={(e) => setEdit((prev) => ({ ...prev, [row.id]: e.target.value }))}
+                      placeholder={String(mins)}
+                      className="w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs"
+                      aria-label={t('New length in minutes', 'المدة الجديدة بالدقايق')}
+                    />
+                    <button
+                      onClick={() => void saveMinutes(row)}
+                      disabled={busyId === row.id}
+                      className={smallBtn + ' border border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      {t('Set length', 'غيّر المدة')}
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           );

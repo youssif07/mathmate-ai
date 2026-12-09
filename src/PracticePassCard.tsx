@@ -4,7 +4,7 @@ import { supabase } from './lib/supabase';
 
 export type PracticePass = {
   id: string;
-  status: 'pending' | 'active' | 'declined' | 'ended';
+  status: 'pending' | 'active' | 'declined' | 'cancelled' | 'ended';
   note: string | null;
   course_id: string | null;
   requested_minutes: number;
@@ -15,6 +15,9 @@ export type PracticePass = {
   remaining_seconds: number;
   decided_note: string | null;
   decided_at: string | null;
+  ended_kind: string | null;
+  ended_at: string | null;
+  ended_by_me: boolean;
 };
 
 const duration = (mins: number, ar: boolean) => {
@@ -40,10 +43,15 @@ const stamp = (iso: string | null) =>
     ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
     : '';
 
+// A pass is not a chat message: half a minute is often enough to notice an approval without asking
+// the server on every glance.
+const POLL_MS = 45000;
+
 /**
  * Practice time, asked for from the exam page and granted by the owner. While a pass is running the
  * server charges nothing for a paper started inside the window; the countdown here is only the
  * display of a clock the server keeps, so a page left open cannot extend a pass that has run out.
+ * The card refreshes itself while the tab is visible, and never touches the paper on screen.
  */
 export default function PracticePassCard({
   lang,
@@ -67,6 +75,7 @@ export default function PracticePassCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now());
+  const [confirmStop, setConfirmStop] = useState(false);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -78,6 +87,22 @@ export default function PracticePassCard({
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  // Keep the card current without a reload: a pause while the tab is hidden, one catch-up the moment
+  // it is visible again, and nothing left running after the page is gone.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, POLL_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [load]);
 
   const active = pass?.status === 'active';
@@ -101,6 +126,10 @@ export default function PracticePassCard({
     if (active && endsAt && remaining === 0) void load();
   }, [active, endsAt, remaining, load]);
 
+  useEffect(() => {
+    setConfirmStop(false);
+  }, [pass?.id, pass?.status]);
+
   const askedMinutes = custom.trim() ? Math.max(15, Math.min(480, Math.floor(Number(custom) || 0))) : minutes;
 
   const ask = async () => {
@@ -121,6 +150,18 @@ export default function PracticePassCard({
     setBusy(false);
   };
 
+  // Withdrawing a request and stopping a pass both go through the server, which checks that the row
+  // belongs to this student.
+  const withdraw = async () => {
+    if (!pass || !supabase) return;
+    setBusy(true);
+    setError('');
+    const r = await db.rpc('cancel_practice_pass', { p_id: pass.id, p_note: null });
+    if (r.error) setError(r.error.message);
+    else await load();
+    setBusy(false);
+  };
+
   const card = 'rounded-2xl border p-4';
   const label = 'block text-xs font-semibold mb-1.5';
   const input =
@@ -136,6 +177,8 @@ export default function PracticePassCard({
       </div>
     );
   }
+
+  const closed = pass && (pass.status === 'declined' || pass.status === 'cancelled' || pass.status === 'ended');
 
   return (
     <div className="space-y-3">
@@ -175,6 +218,27 @@ export default function PracticePassCard({
                 {pass.note}
               </p>
             )}
+            {confirmStop ? (
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  onClick={() => void withdraw()}
+                  disabled={busy}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {t('Yes, stop it now', 'أيوه، وقّفه دلوقتي')}
+                </button>
+                <button onClick={() => setConfirmStop(false)} className="text-xs font-semibold text-slate-500">
+                  {t('Keep it', 'سيبه')}
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirmStop(true)}
+                className="mt-3 text-xs font-semibold text-rose-600 dark:text-rose-400"
+              >
+                {t('Stop my pass early', 'وقّف التصريح بدري')}
+              </button>
+            )}
           </>
         ) : pass?.status === 'pending' ? (
           <>
@@ -193,29 +257,49 @@ export default function PracticePassCard({
                 {pass.note}
               </p>
             )}
-            <button
-              onClick={() => void load()}
-              className="mt-3 text-xs font-semibold text-indigo-600 dark:text-indigo-400"
-            >
-              {t('Check again', 'اتأكد تاني')}
-            </button>
+            <div className="mt-3 flex items-center gap-3">
+              <button onClick={() => void load()} className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                {t('Check again', 'اتأكد تاني')}
+              </button>
+              <button
+                onClick={() => void withdraw()}
+                disabled={busy}
+                className="text-xs font-semibold text-rose-600 dark:text-rose-400 disabled:opacity-50"
+              >
+                {t('Withdraw the request', 'اسحب الطلب')}
+              </button>
+            </div>
           </>
         ) : (
           <>
-            {pass && (pass.status === 'declined' || pass.status === 'ended') && (
+            {closed && (
               <div className="mb-3 rounded-xl bg-white/70 dark:bg-slate-950/40 px-3 py-2">
                 <p className="flex items-center gap-1.5 text-xs font-semibold">
-                  {pass.status === 'declined' ? (
+                  {pass!.status === 'declined' ? (
                     <XCircle className="w-3.5 h-3.5 text-rose-500" />
                   ) : (
                     <CheckCircle2 className="w-3.5 h-3.5 text-slate-400" />
                   )}
-                  {pass.status === 'declined'
+                  {pass!.status === 'declined'
                     ? t('Your last request was not approved', 'طلبك الأخير ماتوافقش عليه')
-                    : t(`Your last pass ended (${duration(pass.granted_minutes || pass.requested_minutes, false)})`, `تصريحك الأخير خلص (${duration(pass.granted_minutes || pass.requested_minutes, true)})`)}
+                    : pass!.status === 'cancelled'
+                      ? pass!.ended_by_me
+                        ? t('You cancelled it', 'إنت لغيت التصريح')
+                        : t('The team cancelled it', 'الفريق لغى التصريح')
+                      : pass!.ended_kind === 'ended'
+                        ? t('The team ended it early', 'الفريق وقّفه بدري')
+                        : pass!.ended_kind === 'edited'
+                          ? t('Its length was changed and it has now finished', 'المدة اتغيرت وخلص التصريح')
+                          : t(
+                              `Your pass finished (${duration(pass!.granted_minutes || pass!.requested_minutes, false)})`,
+                              `التصريح خلص (${duration(pass!.granted_minutes || pass!.requested_minutes, true)})`,
+                            )}
                 </p>
-                {pass.decided_note && (
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{pass.decided_note}</p>
+                {pass!.decided_note && (
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{pass!.decided_note}</p>
+                )}
+                {pass!.ended_at && (
+                  <p className="mt-1 text-[11px] text-slate-500">{stamp(pass!.ended_at)}</p>
                 )}
               </div>
             )}

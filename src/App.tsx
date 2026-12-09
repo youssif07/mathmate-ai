@@ -2927,7 +2927,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         )}
 
         {activeTab === 'users' && isAdmin && <AdminUsers role={role} lang={lang} />}
-        {activeTab === 'passes' && isAdmin && <PracticePasses lang={lang} />}
+        {activeTab === 'passes' && isAdmin && <PracticePasses lang={lang} isOwner={isOwner} />}
         {activeTab === 'admins' && isOwner && <AdminAdmins />}
         {activeTab === 'promos' && isOwner && <PromoCodes />}
 
