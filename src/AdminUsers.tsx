@@ -74,6 +74,15 @@ const BALANCE_LABELS: Record<string, [string, string]> = {
   Total: ['Total', 'الإجمالي'],
 };
 
+// Exam attempts record why one was ended by the lock, as a short code.
+const VOID_LABELS: Record<string, [string, string]> = {
+  tab_hidden: ['left the exam tab', 'ساب تاب الامتحان'],
+  window_blur: ['another window took focus', 'نافذة تانية خدت التركيز'],
+  fullscreen_exit: ['left fullscreen', 'خرج من ملء الشاشة'],
+  page_leave: ['left the exam page', 'ساب صفحة الامتحان'],
+  restarted: ['a new attempt was started', 'بدأ محاولة جديدة'],
+};
+
 const fmtDate = (iso: string | null) => {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -99,6 +108,9 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [breakdown, setBreakdown] = useState<{ label: string; amount: number }[] | null>(null);
+  const [exams, setExams] = useState<
+    { id: string; course_code: string | null; status: string; score: number | null; total: number | null; started_at: string; submitted_at: string | null; void_reason: string | null; void_at: string | null }[] | null
+  >(null);
   const [balDraft, setBalDraft] = useState('');
   const [fresh, setFresh] = useState<{ email: string; password: string } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -195,6 +207,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     setDetailFor(id);
     setDetail(null);
     setBreakdown(null);
+    setExams(null);
     const { data, error } = await supabase.rpc('admin_user_detail', { p_user: id });
     if (error) {
       setErr(error.message);
@@ -204,6 +217,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     setDetail(data);
     const b = await supabase.rpc('admin_balance_breakdown', { p_user: id });
     setBreakdown(b.error ? null : ((b.data || []) as { label: string; amount: number }[]));
+    const x = await supabase.rpc('admin_user_exams', { p_user: id });
+    setExams(x.error ? null : ((x.data || []) as typeof exams));
   };
 
   const run = async (id: string, fn: () => PromiseLike<{ error: { message: string } | null }>, okNote: string) => {
@@ -1021,6 +1036,43 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                       'الإضافة أو الخصم تغيّر الرصيد مرة واحدة. مش حد يومي: المبلغ اليومي بيفضل حسب فئة الحساب.',
                     )}
                   </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="font-bold text-slate-700 dark:text-slate-200 mb-2">{t('Practice exams', 'الامتحانات التدريبية')}</div>
+                  {!exams ? (
+                    <div className="text-slate-500">{t('Loading…', 'جارٍ التحميل…')}</div>
+                  ) : exams.length === 0 ? (
+                    <div className="text-slate-500">{t('No exam attempts yet.', 'مفيش محاولات امتحان بعد.')}</div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {exams.map((x) => (
+                        <div
+                          key={x.id}
+                          className="flex items-start justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-1.5 last:border-0 last:pb-0"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold">{x.course_code || '—'}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {new Date(x.started_at).toLocaleString()} · {x.status}
+                              {x.void_reason
+                                ? ' · ' +
+                                  (VOID_LABELS[x.void_reason]
+                                    ? t(VOID_LABELS[x.void_reason][0], VOID_LABELS[x.void_reason][1])
+                                    : x.void_reason)
+                                : ''}
+                              {x.void_at ? ' · ' + new Date(x.void_at).toLocaleTimeString() : ''}
+                            </div>
+                          </div>
+                          <div
+                            className={`shrink-0 font-bold ${x.status === 'voided' ? 'text-rose-600' : ''}`}
+                            dir="ltr"
+                          >
+                            {x.score ?? 0} / {x.total ?? 0}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="text-slate-500 mb-1">{t('Course access', 'صلاحية الكورسات')}</div>

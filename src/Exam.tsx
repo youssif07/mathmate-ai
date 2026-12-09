@@ -77,7 +77,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const [grade, setGrade] = useState<Grade | null>(null);
   // One reveal per question, closed until the student taps it, and closed again on a new paper.
   const [revealed, setRevealed] = useState<Record<number, boolean>>({});
-  const [phase, setPhase] = useState<'pick' | 'writing' | 'taking' | 'grading' | 'done'>('pick');
+  const [phase, setPhase] = useState<'pick' | 'writing' | 'taking' | 'grading' | 'done' | 'voided'>('pick');
   const [error, setError] = useState('');
   // The server answers in English. These are the sentences a student can actually hit, said in Arabic.
   const arError = (message: string) => {
@@ -93,6 +93,16 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const [now, setNow] = useState(Date.now());
   const [passLive, setPassLive] = useState(false);
   const submitting = useRef(false);
+  // The exam lock. Owner, admin and professor accounts keep their exam when they open other tabs.
+  const [role, setRole] = useState('');
+  const [voided, setVoided] = useState<{ kind: string; at: string } | null>(null);
+  const [fsNeeded, setFsNeeded] = useState(false);
+  const [fsUnsupported, setFsUnsupported] = useState(false);
+  const voiding = useRef(false);
+  const exempt = ['owner', 'admin', 'professor'].includes(role);
+  // The rules open first, and only the button inside them starts the attempt.
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [rulesAr, setRulesAr] = useState(ar);
 
   useEffect(() => {
     if (!supabase) return;
@@ -102,7 +112,9 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
         db.from('profiles').select('role, university_id').maybeSingle(),
       ]);
       const me = (meRes.data || null) as { role?: string; university_id?: string | null } | null;
-      const staff = ['owner', 'admin', 'professor'].includes(String(me?.role || '').toLowerCase());
+      const myRole = String(me?.role || '').toLowerCase();
+      setRole(myRole);
+      const staff = ['owner', 'admin', 'professor'].includes(myRole);
       const myUni = me?.university_id || null;
       const all = ((courseRes.data || []) as any[]).map((r) => ({
         id: r.id,
@@ -210,11 +222,79 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const customReady = customText.trim().length >= 10;
   const canStart = activeSource === 'courses' ? Boolean(courseId) : activeSource === 'custom' ? customReady : true;
 
+  // The lock ends the attempt on the server the moment the page sees the student leave, so closing the
+  // tab on the way out still leaves a voided attempt behind instead of an open one.
+  const voidNow = useCallback(
+    async (kind: string) => {
+      if (!paper || voiding.current) return;
+      voiding.current = true;
+      try {
+        const { data, error } = await db.rpc('exam_void', { p_id: paper.attemptId, p_kind: kind });
+        if (error) throw new Error(error.message);
+        if (String(data) === 'exempt') return;
+        setVoided({ kind, at: new Date().toISOString() });
+        setPhase('voided');
+        try {
+          if (document.fullscreenElement) await document.exitFullscreen();
+        } catch (_e) {
+          // the page may already be gone
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [db, paper],
+  );
+
+  const enterFullscreen = useCallback(async () => {
+    const el = document.documentElement as HTMLElement & { requestFullscreen?: () => Promise<void> };
+    if (typeof el.requestFullscreen !== 'function') {
+      setFsUnsupported(true);
+      return;
+    }
+    try {
+      await el.requestFullscreen();
+      setFsNeeded(false);
+    } catch (_e) {
+      setFsNeeded(true);
+    }
+  }, []);
+
+  const lockLive = phase === 'taking' && !!paper && !exempt;
+  useEffect(() => {
+    if (!lockLive) return;
+    const onVisibility = () => {
+      if (document.hidden) void voidNow('tab_hidden');
+    };
+    const onBlur = () => {
+      void voidNow('window_blur');
+    };
+    const onFullscreen = () => {
+      if (!document.fullscreenElement) void voidNow('fullscreen_exit');
+    };
+    const onPageHide = () => {
+      void voidNow('page_leave');
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('fullscreenchange', onFullscreen);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('fullscreenchange', onFullscreen);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [lockLive, voidNow]);
+
   const start = async () => {
     setError('');
     setNotice('');
     setGrade(null);
+    setVoided(null);
     setPhase('writing');
+    // Ask for the whole screen while the click is still a fresh gesture; the lock needs it.
+    if (!exempt) await enterFullscreen();
     try {
       const reqBody: any = { mode: 'exam_paper', lang: ar ? 'ar' : 'en', source: activeSource, count, difficulty: level };
       if (activeSource === 'courses') reqBody.courseId = courseId;
@@ -283,6 +363,11 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       if (body && body.error) throw new Error(String(body.error));
       setGrade(body as Grade);
       setPhase('done');
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+      } catch (_e) {
+        // nothing to lift
+      }
       try {
         window.localStorage.removeItem(storeKey(paper.attemptId));
       } catch (_e) {
@@ -458,6 +543,17 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
             </div>
           </div>
 
+          <p className="rounded-xl bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+            {exempt
+              ? t(
+                  'Exam lock: your account is exempt, so opening other tabs does not end the paper.',
+                  'قفل الامتحان: حسابك مستثنى، ففتح تابات تانية مش بيقفل الامتحان.',
+                )
+              : t(
+                  'Exam lock: the paper takes the whole screen. If you switch tabs, switch windows or leave fullscreen, the attempt ends at once, scores 0, and that zero stays on your record.',
+                  'قفل الامتحان: الامتحان بياخد الشاشة كلها. لو غيّرت التاب، أو غيّرت النافذة، أو خرجت من ملء الشاشة، المحاولة بتتقفل فورًا وبتتحسب صفر، والصفر بيفضل في سجلك.',
+                )}
+          </p>
           <div className="flex flex-col gap-3 border-t border-slate-200 dark:border-slate-800 pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {passLive
@@ -471,7 +567,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
                   )}
             </p>
             <button
-              onClick={() => void start()}
+              onClick={() => setRulesOpen(true)}
               disabled={!canStart}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
             >
@@ -492,6 +588,26 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       {notice && phase === 'taking' && (
         <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
           {notice}
+        </div>
+      )}
+
+      {phase === 'taking' && paper && fsNeeded && !exempt && !fsUnsupported && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-6">
+          <div className="w-full max-w-sm space-y-3 rounded-2xl bg-white p-5 text-sm dark:bg-slate-900">
+            <p className="font-semibold">{t('The exam needs the whole screen', 'الامتحان محتاج الشاشة كلها')}</p>
+            <p className="text-slate-500 dark:text-slate-400">
+              {t(
+                'Tap below to go fullscreen and carry on. The clock is already running, and leaving fullscreen again ends the attempt.',
+                'دوس تحت عشان تدخل ملء الشاشة وتكمل. الوقت بيعدّي، والخروج من ملء الشاشة تاني بيقفل المحاولة.',
+              )}
+            </p>
+            <button
+              onClick={() => void enterFullscreen()}
+              className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white"
+            >
+              {t('Go fullscreen', 'ملء الشاشة')}
+            </button>
+          </div>
         </div>
       )}
 
@@ -573,6 +689,49 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
             ) : (
               t('Submit the exam', 'سلّم الامتحان')
             )}
+          </button>
+        </div>
+      )}
+
+      {phase === 'voided' && (
+        <div className="space-y-4">
+          <div className={card}>
+            <p className="text-sm text-slate-500 dark:text-slate-400">{t('This attempt was ended', 'المحاولة دي اتقفلت')}</p>
+            <p className="mt-1 text-3xl font-bold" dir="ltr">
+              0 / {paper?.questions.length ?? 0}
+            </p>
+            <p className="mt-2 text-sm font-semibold text-rose-600 dark:text-rose-400">
+              {voided?.kind === 'tab_hidden'
+                ? t('You left the exam tab.', 'سيبت تاب الامتحان.')
+                : voided?.kind === 'window_blur'
+                  ? t('Another window took focus.', 'نافذة تانية خدت التركيز.')
+                  : voided?.kind === 'fullscreen_exit'
+                    ? t('You left fullscreen.', 'خرجت من ملء الشاشة.')
+                    : voided?.kind === 'page_leave'
+                      ? t('You left the exam page.', 'سيبت صفحة الامتحان.')
+                      : voided?.kind === 'restarted'
+                        ? t('A new attempt was started while this one was open.', 'بدأت محاولة جديدة والمحاولة دي كانت مفتوحة.')
+                        : t('The exam lock ended it.', 'قفل الامتحان قفلها.')}
+            </p>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              {t(
+                'The zero is saved on this attempt and stays in your record. Starting again makes a new attempt; it does not remove this one.',
+                'الصفر محفوظ على المحاولة دي وبيفضل في سجلك. لو بدأت من جديد بتتعمل محاولة جديدة، والمحاولة دي بتفضل زي ما هي.',
+              )}
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              setPhase('pick');
+              setPaper(null);
+              setVoided(null);
+              setAnswers({});
+              setRevealed({});
+              setFsNeeded(false);
+            }}
+            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold"
+          >
+            {t('Back to the exam page', 'رجوع لصفحة الامتحان')}
           </button>
         </div>
       )}
@@ -701,6 +860,68 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
           >
             {t('Back to the exam page', 'رجوع لصفحة الامتحان')}
           </button>
+        </div>
+      )}
+
+      {rulesOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/70 p-4">
+          <div
+            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 text-sm shadow-2xl dark:bg-slate-900"
+            dir={rulesAr ? 'rtl' : 'ltr'}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-base font-bold">{rulesAr ? 'قبل ما تبدأ' : 'Before you start'}</h3>
+              <button
+                type="button"
+                onClick={() => setRulesAr((v) => !v)}
+                className="rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold dark:border-slate-700"
+              >
+                {rulesAr ? 'English' : 'العربية'}
+              </button>
+            </div>
+            <p className="text-slate-600 dark:text-slate-300">
+              {rulesAr
+                ? 'الامتحان بياخد الشاشة كلها. أي حاجة من دي بتقفل المحاولة فورًا وبتتحسب صفر:'
+                : 'This exam takes the whole screen. Any of these ends the attempt at once and scores it 0:'}
+            </p>
+            <ul className="list-disc space-y-1 ps-5 text-slate-600 dark:text-slate-300">
+              <li>{rulesAr ? 'تغيير التاب أو تصغير النافذة' : 'Switching tabs or minimizing the window'}</li>
+              <li>{rulesAr ? 'فتح نافذة أو تطبيق تاني قدامه' : 'Opening another window or app in front of it'}</li>
+              <li>{rulesAr ? 'الخروج من ملء الشاشة' : 'Leaving fullscreen'}</li>
+              <li>{rulesAr ? 'قفل شاشة الموبايل أو مكالمة جاية' : 'Locking the phone screen or taking a call'}</li>
+              <li>{rulesAr ? 'الخروج من الصفحة أو عمل تحديث' : 'Leaving the page or reloading it'}</li>
+            </ul>
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              {rulesAr
+                ? 'الصفر بيتسجل على المحاولة دي وبيفضل في سجلك. تقدر تبدأ محاولة جديدة، بس المحاولة دي بتفضل صفر.'
+                : 'The zero is saved on this attempt and stays on your record. You can start a new attempt, but this one keeps the zero.'}
+            </p>
+            {exempt && (
+              <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                {rulesAr ? 'حسابك مستثنى من قفل الامتحان.' : 'Your account is exempt from the exam lock.'}
+              </p>
+            )}
+            <div className="flex flex-col gap-2 pt-1 sm:flex-row-reverse">
+              <button
+                type="button"
+                onClick={() => {
+                  setRulesOpen(false);
+                  void start();
+                }}
+                disabled={!canStart}
+                className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {rulesAr ? 'ابدأ الامتحان' : 'Start exam'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRulesOpen(false)}
+                className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold dark:border-slate-700"
+              >
+                {rulesAr ? 'رجوع' : 'Cancel'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
