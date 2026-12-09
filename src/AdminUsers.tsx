@@ -62,6 +62,18 @@ type Counts = {
 
 type Filter = 'all' | 'student' | 'university' | 'professor' | 'admin' | 'guests';
 
+// The breakdown comes back with fixed English labels; the Arabic screen shows its own words.
+const BALANCE_LABELS: Record<string, [string, string]> = {
+  Invites: ['Invites', 'دعوات'],
+  'Daily grant': ['Daily grant', 'الرصيد اليومي'],
+  'Promo codes': ['Promo codes', 'أكواد البرومو'],
+  'Daily claims': ['Daily claims', 'المطالبات اليومية'],
+  'Solves used': ['Solves used', 'حلول مستخدمة'],
+  'Added by you': ['Added by you', 'أضفتها أنت'],
+  'Not granted yet': ['Not granted yet', 'لسه ما اتضافش'],
+  Total: ['Total', 'الإجمالي'],
+};
+
 const fmtDate = (iso: string | null) => {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -86,7 +98,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [breakdown, setBreakdown] = useState<{ label: string; amount: number }[] | null>(null);
+  const [balDraft, setBalDraft] = useState('');
   const [fresh, setFresh] = useState<{ email: string; password: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [openUser, setOpenUser] = useState<string | null>(null);
@@ -181,6 +194,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     if (!supabase) return;
     setDetailFor(id);
     setDetail(null);
+    setBreakdown(null);
     const { data, error } = await supabase.rpc('admin_user_detail', { p_user: id });
     if (error) {
       setErr(error.message);
@@ -188,6 +202,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
       return;
     }
     setDetail(data);
+    const b = await supabase.rpc('admin_balance_breakdown', { p_user: id });
+    setBreakdown(b.error ? null : ((b.data || []) as { label: string; amount: number }[]));
   };
 
   const run = async (id: string, fn: () => PromiseLike<{ error: { message: string } | null }>, okNote: string) => {
@@ -203,9 +219,10 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     setBusy(null);
   };
 
-  const adjust = (r: Row, sign: 1 | -1) => {
+  const adjustDetail = (sign: 1 | -1) => {
     // Both buttons are one-off changes to the running balance: nothing here sets a daily allowance.
-    const raw = (draft[r.user_id] ?? '').trim();
+    if (!supabase || !detailFor) return;
+    const raw = balDraft.trim();
     const n = Math.trunc(Number(raw));
     if (!raw || !Number.isFinite(n) || n <= 0) {
       setErr('Enter a whole number of solves, for example 25.');
@@ -213,12 +230,17 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     }
     const amount = Math.min(n, 1000);
     const delta = sign > 0 ? amount : -amount;
-    const after = Math.max(0, r.remaining + delta);
+    const before = breakdown ? (breakdown.find((b) => b.label === 'Total')?.amount ?? 0) : 0;
+    const after = Math.max(0, before + delta);
+    const who = detail?.email || 'this account';
     void run(
-      r.user_id + ':limit',
-      () => supabase!.rpc('admin_adjust_balance', { target_user: r.user_id, delta }),
-      `${sign > 0 ? 'Added' : 'Removed'} ${amount} solves ${sign > 0 ? 'to' : 'from'} ${r.email}. Their balance is now ${after}.`
-    );
+      'detail:limit',
+      () => supabase!.rpc('admin_adjust_balance', { target_user: detailFor, delta }),
+      `${sign > 0 ? 'Added' : 'Removed'} ${amount} ${amount === 1 ? 'solve' : 'solves'} ${sign > 0 ? 'to' : 'from'} ${who}. The balance is now ${after}.`
+    ).then(() => {
+      setBalDraft('');
+      void openDetail(detailFor);
+    });
   };
 
   const resetUsage = (r: Row) => {
@@ -590,7 +612,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                     <td className="px-2 py-2">{r.solves_today}</td>
                     <td className="px-2 py-2">{r.tier_limit < 0 ? t('Unlimited', 'غير محدود') : r.tier_limit}</td>
                     <td className="px-2 py-2 font-semibold text-slate-800 dark:text-slate-200">
-                      {r.effective_limit < 0 ? t('Unlimited', 'غير محدود') : ar ? `${Math.max(0, r.remaining)} متبقي` : `${Math.max(0, r.remaining)} left`}
+                      {r.effective_limit < 0 ? t('Unlimited', 'غير محدود') : Math.max(0, r.remaining)}
                       {r.bonus > 0 && (
                         <span className="ml-1 text-[10px] text-emerald-600 font-semibold">+{r.bonus} {t('promo', 'برومو')}</span>
                       )}
@@ -612,27 +634,6 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                     </td>
                     <td className="px-2 py-2">
                       <div className="flex flex-wrap items-center gap-1.5 min-w-[300px] max-w-[340px]">
-                        <input
-                          value={draft[r.user_id] ?? ''}
-                          onChange={(e) => setDraft((d) => ({ ...d, [r.user_id]: e.target.value }))}
-                          placeholder={t('solves to add', 'عدد الحلول')}
-                          inputMode="text"
-                          className="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                        />
-                        <button
-                          onClick={() => adjust(r, 1)}
-                          disabled={busy === r.user_id + ':limit'}
-                          className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold disabled:opacity-50"
-                        >
-                          {t('Add limit', 'إضافة حد')}
-                        </button>
-                        <button
-                          onClick={() => adjust(r, -1)}
-                          disabled={busy === r.user_id + ':limit'}
-                          className="px-2 py-1 rounded bg-rose-600 text-white font-semibold disabled:opacity-50"
-                        >
-                          {t('Remove limit', 'خصم حد')}
-                        </button>
                         <button
                           onClick={() => resetUsage(r)}
                           disabled={busy === r.user_id + ':reset'}
@@ -897,8 +898,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
           </div>
           <p className="text-[11px] text-slate-500">
             {t(
-              'A per-user limit overrides the tier default and survives the daily reset; the usage counter still resets every 24 hours. Every change is recorded in the admin audit log with who changed what and when. The ceiling is 1,000 a day; type "unlimited" to remove a limit.',
-              'حد المستخدم يتجاوز حد الفئة ويظل بعد التصفير اليومي؛ عدّاد الاستخدام يتصفر كل 24 ساعة. كل تغيير يُسجل في سجل التدقيق بمن غيّر ماذا ومتى. السقف 1000 يوميًا؛ اكتب "unlimited" لإزالة الحد.',
+              'A balance is a running total: whatever is left carries over, and each day the account tier adds its own amount on top. Adding or removing solves from a user detail page changes that balance once and never the daily amount. Every change is recorded in the admin audit log with who changed what and when.',
+              'الرصيد تراكمي: المتبقي بيتنقل لليوم اللي بعده، وكل يوم بتضاف كمية فئة الحساب. الإضافة أو الخصم من صفحة المستخدم بتغيّر الرصيد مرة واحدة ومش المبلغ اليومي. كل تغيير يُسجل في سجل التدقيق بمن غيّر ماذا ومتى.',
             )}
           </p>
         </>
@@ -964,6 +965,63 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                     <span className="font-semibold text-end break-all">{v}</span>
                   </div>
                 ))}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="font-bold text-slate-700 dark:text-slate-200">{t('Balance breakdown', 'تفصيل الرصيد')}</div>
+                    <div className="text-[11px] text-slate-500">{t('every line is a recorded change', 'كل سطر تغيير مسجّل')}</div>
+                  </div>
+                  {!breakdown ? (
+                    <div className="text-slate-500">{t('Loading…', 'جارٍ التحميل…')}</div>
+                  ) : (
+                    <div className="space-y-1">
+                      {breakdown.map((b) => {
+                        const isTotal = b.label === 'Total';
+                        const words = BALANCE_LABELS[b.label];
+                        return (
+                          <div
+                            key={b.label}
+                            className={`flex items-center justify-between gap-3 ${isTotal ? 'border-t border-slate-200 dark:border-slate-800 pt-1.5 font-bold' : ''}`}
+                          >
+                            <span className={isTotal ? '' : 'text-slate-500'}>{words ? t(words[0], words[1]) : b.label}</span>
+                            <span className={`tabular-nums ${b.amount < 0 ? 'text-rose-600' : ''}`}>
+                              {!isTotal && b.amount > 0 ? '+' : ''}
+                              {b.amount}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <input
+                      value={balDraft}
+                      onChange={(e) => setBalDraft(e.target.value)}
+                      placeholder={t('solves', 'عدد الحلول')}
+                      inputMode="text"
+                      className="w-20 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                    <button
+                      onClick={() => adjustDetail(1)}
+                      disabled={busy === 'detail:limit'}
+                      className="px-2.5 py-1 rounded bg-emerald-600 text-white font-semibold disabled:opacity-50"
+                    >
+                      {t('Add limit', 'إضافة حد')}
+                    </button>
+                    <button
+                      onClick={() => adjustDetail(-1)}
+                      disabled={busy === 'detail:limit'}
+                      className="px-2.5 py-1 rounded bg-rose-600 text-white font-semibold disabled:opacity-50"
+                    >
+                      {t('Remove limit', 'خصم حد')}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {t(
+                      'Add or remove changes this balance once. It is not a daily allowance: the daily amount stays with the account tier.',
+                      'الإضافة أو الخصم تغيّر الرصيد مرة واحدة. مش حد يومي: المبلغ اليومي بيفضل حسب فئة الحساب.',
+                    )}
+                  </p>
+                </div>
                 <div>
                   <div className="text-slate-500 mb-1">{t('Course access', 'صلاحية الكورسات')}</div>
                   {!detail.course_access ? (

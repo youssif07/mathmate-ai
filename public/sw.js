@@ -3,7 +3,7 @@
 // new deploy reaches the phone on the next load. The cache is only a fallback for offline use.
 // Nothing cross-origin is touched, so the Google sign-in redirect, the Supabase calls and the KaTeX
 // CDN behave exactly as they do without it.
-const VERSION = 'v27';
+const VERSION = 'v28';
 const ASSET_CACHE = `mathmate-assets-${VERSION}`;
 // The page cache carries the version too. Keeping it across a version bump left a phone holding the
 // previous build's shell, whose script names the new deploy no longer publishes: the cached page then
