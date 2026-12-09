@@ -1,0 +1,278 @@
+import React, { useEffect, useState } from 'react';
+import { supabase } from './lib/supabase';
+
+// The Account page: your name, your email and your password, and nothing else.
+// English only, as asked. Every action says what it did and what it will not do yet.
+type Props = {
+  email: string;
+  name: string;
+  onNameSaved: (name: string) => void;
+};
+
+const CARD = 'bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800';
+const LABEL = 'text-xs text-slate-500 uppercase font-semibold';
+const INPUT =
+  'w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm';
+const BTN = 'px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold disabled:opacity-50';
+
+export default function Account({ email, name, onNameSaved }: Props) {
+  const [nameDraft, setNameDraft] = useState(name || '');
+  const [nameBusy, setNameBusy] = useState(false);
+  const [nameMsg, setNameMsg] = useState('');
+  const [nameErr, setNameErr] = useState('');
+
+  const [newEmail, setNewEmail] = useState('');
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [emailMsg, setEmailMsg] = useState('');
+  const [emailErr, setEmailErr] = useState('');
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [confirmedAt, setConfirmedAt] = useState<string | null>(null);
+
+  const [pwCurrent, setPwCurrent] = useState('');
+  const [pwNew, setPwNew] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState('');
+  const [pwErr, setPwErr] = useState('');
+
+  useEffect(() => {
+    setNameDraft(name || '');
+  }, [name]);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      if (!supabase) return;
+      const { data } = await supabase.auth.getUser();
+      if (!alive || !data.user) return;
+      setPendingEmail(String((data.user as any).new_email || ''));
+      setConfirmedAt((data.user as any).email_confirmed_at || null);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [email, emailMsg]);
+
+  const saveName = async () => {
+    if (!supabase) return;
+    setNameErr('');
+    setNameMsg('');
+    setNameBusy(true);
+    const r = await supabase.rpc('set_my_name', { p_name: nameDraft.trim() });
+    setNameBusy(false);
+    if (r.error) {
+      setNameErr(r.error.message);
+      return;
+    }
+    const saved = String(r.data || '');
+    onNameSaved(saved);
+    setNameDraft(saved);
+    setNameMsg('Your name is saved.');
+  };
+
+  const sendEmailChange = async () => {
+    if (!supabase) return;
+    setEmailErr('');
+    setEmailMsg('');
+    const target = newEmail.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(target)) {
+      setEmailErr('Type a valid email address.');
+      return;
+    }
+    if (target === String(email || '').toLowerCase()) {
+      setEmailErr('That is already your address.');
+      return;
+    }
+    setEmailBusy(true);
+    const r = await supabase.auth.updateUser(
+      { email: target },
+      { emailRedirectTo: window.location.origin + window.location.pathname + '#/account' },
+    );
+    setEmailBusy(false);
+    if (r.error) {
+      setEmailErr(r.error.message);
+      return;
+    }
+    setPendingEmail(target);
+    setNewEmail('');
+    setEmailMsg(
+      'Confirmation sent to ' +
+        target +
+        '. Your address stays ' +
+        email +
+        ' until you open the link in that inbox, so nothing changes if you change your mind.',
+    );
+  };
+
+  const resendConfirmation = async () => {
+    if (!supabase || !email) return;
+    setEmailErr('');
+    setEmailMsg('');
+    setEmailBusy(true);
+    const r = await supabase.auth.resend({
+      type: 'signup',
+      email,
+      options: { emailRedirectTo: window.location.origin + window.location.pathname + '#/account' },
+    });
+    setEmailBusy(false);
+    if (r.error) {
+      setEmailErr(r.error.message);
+      return;
+    }
+    setEmailMsg('Confirmation sent again to ' + email + '.');
+  };
+
+  const pwRule = (v: string) =>
+    v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9]/.test(v) && /[^A-Za-z0-9]/.test(v);
+
+  const savePassword = async () => {
+    if (!supabase || !email) return;
+    setPwErr('');
+    setPwMsg('');
+    if (!pwRule(pwNew)) {
+      setPwErr('At least 8 characters, with a capital letter, a small letter, a number and a symbol like @.');
+      return;
+    }
+    if (pwNew !== pwConfirm) {
+      setPwErr('The two passwords do not match.');
+      return;
+    }
+    setPwBusy(true);
+    const check = await supabase.auth.signInWithPassword({ email, password: pwCurrent });
+    if (check.error) {
+      setPwBusy(false);
+      setPwErr('That is not your current password.');
+      return;
+    }
+    const upd = await supabase.auth.updateUser({ password: pwNew });
+    setPwBusy(false);
+    if (upd.error) {
+      const raw = String(upd.error.message || '');
+      setPwErr(
+        /weak|at least|character/i.test(raw)
+          ? 'That password is too weak: 8 characters minimum, with a capital, a small letter, a number and a symbol like @.'
+          : raw,
+      );
+      return;
+    }
+    setPwCurrent('');
+    setPwNew('');
+    setPwConfirm('');
+    setPwMsg('Your password has been changed. Use the new one next time you sign in.');
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-2xl font-bold">Account</h2>
+        <p className="text-sm text-slate-500 mt-1">Your name, your email and your password.</p>
+      </div>
+
+      <div className={CARD}>
+        <p className={LABEL}>Name</p>
+        <p className="text-sm text-slate-700 dark:text-slate-300 mt-1">
+          This is the name the site greets you with. Only you and the staff can see it.
+        </p>
+        <div className="mt-3 flex flex-col sm:flex-row gap-2 max-w-md">
+          <input
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            maxLength={80}
+            placeholder="Your full name"
+            className={INPUT}
+          />
+          <button onClick={() => void saveName()} disabled={nameBusy} className={BTN}>
+            {nameBusy ? 'Saving…' : 'Save name'}
+          </button>
+        </div>
+        {nameErr && <p className="text-[12px] text-red-600 mt-2">{nameErr}</p>}
+        {nameMsg && <p className="text-[12px] text-emerald-600 mt-2">{nameMsg}</p>}
+      </div>
+
+      <div className={CARD}>
+        <p className={LABEL}>Email</p>
+        <p className="text-sm text-slate-700 dark:text-slate-300 mt-1">
+          You sign in with <span className="font-semibold">{email}</span>.
+          {confirmedAt ? ' This address is confirmed.' : ' This address is not confirmed yet.'}
+        </p>
+        {pendingEmail && (
+          <p className="text-[12px] text-amber-600 mt-2">
+            Waiting for confirmation: <span className="font-semibold">{pendingEmail}</span>. Open the link we sent
+            there to finish the change. Until then you keep signing in with {email}.
+          </p>
+        )}
+        {!confirmedAt && (
+          <button
+            onClick={() => void resendConfirmation()}
+            disabled={emailBusy}
+            className="mt-3 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold disabled:opacity-50"
+          >
+            Resend the confirmation link
+          </button>
+        )}
+        <div className="mt-3 flex flex-col sm:flex-row gap-2 max-w-md">
+          <input
+            value={newEmail}
+            onChange={(e) => setNewEmail(e.target.value)}
+            placeholder="New email address"
+            inputMode="email"
+            autoComplete="email"
+            className={INPUT}
+          />
+          <button onClick={() => void sendEmailChange()} disabled={emailBusy || !newEmail} className={BTN}>
+            {emailBusy ? 'Sending…' : 'Send confirmation'}
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-500 mt-2">
+          Changing your address needs a confirmation from the new inbox. The switch happens only after you open that
+          link.
+        </p>
+        {emailErr && <p className="text-[12px] text-red-600 mt-2">{emailErr}</p>}
+        {emailMsg && <p className="text-[12px] text-emerald-600 mt-2">{emailMsg}</p>}
+      </div>
+
+      <div className={CARD}>
+        <p className={LABEL}>Password</p>
+        <p className="text-sm text-slate-700 dark:text-slate-300 mt-1">Change it whenever you like.</p>
+        <div className="mt-3 space-y-2 max-w-md">
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={pwCurrent}
+            onChange={(e) => setPwCurrent(e.target.value)}
+            placeholder="Current password"
+            className={INPUT}
+          />
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={pwNew}
+            onChange={(e) => setPwNew(e.target.value)}
+            placeholder="New password"
+            className={INPUT}
+          />
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={pwConfirm}
+            onChange={(e) => setPwConfirm(e.target.value)}
+            placeholder="New password again"
+            className={INPUT}
+          />
+          <p className="text-[11px] text-slate-500">
+            At least 8 characters, with a capital letter, a small letter, a number and a symbol like @.
+          </p>
+          {pwErr && <p className="text-[12px] text-red-600">{pwErr}</p>}
+          {pwMsg && <p className="text-[12px] text-emerald-600">{pwMsg}</p>}
+          <button
+            onClick={() => void savePassword()}
+            disabled={pwBusy || !pwCurrent || !pwNew || !pwConfirm}
+            className={BTN}
+          >
+            {pwBusy ? 'Saving…' : 'Save password'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
