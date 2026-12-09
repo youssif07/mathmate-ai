@@ -52,6 +52,7 @@ const Inbox = lazy(() => import('./Inbox'));
 const Support = lazy(() => import('./Support'));
 const WeakTopics = lazy(() => import('./WeakTopics'));
 const Exam = lazy(() => import('./Exam'));
+const Papers = lazy(() => import('./Papers'));
 const PracticePasses = lazy(() => import('./PracticePasses'));
 const Universities = lazy(() => import('./Universities'));
 const ModelStatus = lazy(() => import('./ModelStatus'));
@@ -339,8 +340,8 @@ const ArMathBlock = ({ tex, depth = 0 }: { tex: string; depth?: number }) => {
   );
 };
 
-type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'exam' | 'inbox' | 'support' | 'admin' | 'users' | 'passes' | 'admins' | 'promos' | 'models' | 'universities';
-const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'exam', 'inbox', 'support', 'admin', 'users', 'passes', 'admins', 'promos', 'models', 'universities'];
+type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'exam' | 'papers' | 'inbox' | 'support' | 'admin' | 'users' | 'passes' | 'admins' | 'promos' | 'models' | 'universities';
+const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'exam', 'papers', 'inbox', 'support', 'admin', 'users', 'passes', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
@@ -1589,6 +1590,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'history', icon: HistoryIcon, labelEn: 'Solution History', labelAr: 'سجل الحلول' },
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
               { id: 'exam', icon: GraduationCap, labelEn: 'Practice Exam', labelAr: 'امتحان تدريبي' },
+              { id: 'papers', icon: FileText, labelEn: 'Past papers', labelAr: 'امتحانات سابقة' },
               { id: 'inbox', icon: InboxIcon, labelEn: 'Inbox', labelAr: 'الرسائل' },
               { id: 'support', icon: LifeBuoy, labelEn: 'Help & Support', labelAr: 'المساعدة والدعم' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
@@ -2885,6 +2887,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         {activeTab === 'exam' && (
           <Suspense fallback={null}>
             <Exam lang={lang} />
+          </Suspense>
+        )}
+
+        {activeTab === 'papers' && (
+          <Suspense fallback={null}>
+            <Papers lang={lang} />
           </Suspense>
         )}
 

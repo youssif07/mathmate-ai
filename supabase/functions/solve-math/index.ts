@@ -1969,7 +1969,7 @@ Return ONLY valid JSON:
     // never leaves the server. A paper is five multiple-choice questions and costs five solves,
     // charged in one atomic row lock when the paper is created. The balance is the only limit: no
     // daily cap, no per-course cap. Grading compares the chosen option, with no model call at all.
-    if (body.mode === 'exam_paper' || body.mode === 'exam_grade') {
+    if (body.mode === 'exam_paper' || body.mode === 'exam_grade' || body.mode === 'exam_review') {
       const examBearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
       const examUser = await authUser(examBearer);
       if (!examUser) return jsonResponse({ error: 'Sign in first.', code: 'not_signed_in' }, 401);
@@ -2029,6 +2029,94 @@ Return ONLY valid JSON:
           shortfall: short,
         });
       };
+
+      // A paper written before solutions were stored has none to reveal. They are written once, from
+      // the question and the option that was marked correct, and saved on the attempt, so no page ever
+      // pays for them twice. Used at submission and again if an older paper is opened for review.
+      const writeMissingSolutions = async (qs: any[], attemptId: string, userId: string) => {
+        const generated = new Map<number, any>();
+        const missing = qs.filter((q: any) => !(Array.isArray(q?.solution?.steps) && q.solution.steps.length));
+        if (!missing.length) return generated;
+        try {
+          const ask = `You are writing the worked solution for questions on a mathematics exam that has already been marked. For each question, show how the marked option is reached: the method, the algebra, and the final answer.
+
+${missing
+  .map(
+    (q: any) =>
+      `Question ${q.n}: ${q.question}\n${(q.options || [])
+        .map((o: string, k: number) => `${k + 1}) ${o}`)
+        .join('\n')}\nMarked correct: option ${Number(q.correct) + 1}, "${String(q.options?.[Number(q.correct)] ?? '')}"`,
+  )
+  .join('\n\n')}
+
+Rules:
+- Do not solve to a different option: the marked option is the answer, and the steps must land on it.
+- One short step per line, in order, plain notation, no LaTeX, no dollar signs.
+- Return ONLY lines of the form S<question number>: <step>, and nothing else.`;
+          const out = await runChain(ask, [{ text: ask }], false, '', false, { budgetMs: 45000 });
+          const said = String(out?.text || '');
+          const byNumber = new Map<number, string[]>();
+          for (const m of said.matchAll(/(?:^|\n)\s*S\s*(\d+)\s*:\s*([^\n]*)/g)) {
+            const n = Number(m[1]);
+            const line = String(m[2] || '').trim().slice(0, 400);
+            if (!Number.isFinite(n) || !line) continue;
+            const cur = byNumber.get(n) || [];
+            if (cur.length < 14) cur.push(line);
+            byNumber.set(n, cur);
+          }
+          const sols: Record<string, any> = {};
+          for (const [n, lines] of byNumber) {
+            if (!lines.length) continue;
+            const sol = { intro: '', steps: lines.map((text) => ({ text, math: '' })), closing: '', closingMath: '' };
+            sols[String(n)] = sol;
+            generated.set(n, sol);
+          }
+          if (Object.keys(sols).length) {
+            await rpcAs('exam_store_solutions', { p_id: attemptId, p_user: userId, p_solutions: sols }, true);
+          }
+        } catch (_e) {
+          // fail open: the review still shows the correct option, just without the steps
+        }
+        return generated;
+      };
+
+      // Reopening a paper that was already marked. The student sees the same review the exam page
+      // shows right after submitting, on any paper in their own account.
+      if (body.mode === 'exam_review') {
+        const reviewId = String(body.attemptId || '').trim();
+        if (!reviewId) return jsonResponse({ error: 'No paper to open.', code: 'no_exam' }, 400);
+        const row = asArray(await rpcAs('exam_paper_for_review', { p_id: reviewId, p_user: examUser.id }, true))[0];
+        if (!row) return jsonResponse({ error: 'That paper is not in your account.', code: 'no_paper' }, 404);
+        const rqs = Array.isArray(row.questions) ? row.questions : [];
+        const rres = Array.isArray(row.results) ? row.results : [];
+        const generated = await writeMissingSolutions(rqs, reviewId, examUser.id);
+        const questions = rqs.map((q: any) => {
+          const got = rres.find((x: any) => Number(x?.n) === Number(q.n)) || {};
+          const hasStored = Array.isArray(q?.solution?.steps) && q.solution.steps.length > 0;
+          const right = Number(q.correct);
+          const pickedRaw = Number(got?.picked);
+          return {
+            n: Number(q.n),
+            question: String(q.question || '').slice(0, 1200),
+            options: Array.isArray(q.options) ? q.options : [],
+            topic: String(q.topic || 'General').slice(0, 60),
+            topicAr: String(q.topicAr || '').slice(0, 60),
+            correct: typeof got?.correct === 'boolean' ? got.correct : null,
+            picked: Number.isFinite(pickedRaw) ? pickedRaw : null,
+            correctIndex: Number.isFinite(right) ? right : -1,
+            correctOption: String(q.options?.[right] ?? '').slice(0, 300),
+            solution: hasStored ? q.solution : generated.get(Number(q.n)) || null,
+            solutionSource: hasStored ? 'paper' : generated.has(Number(q.n)) ? 'submitted' : '',
+          };
+        });
+        return jsonResponse({
+          attemptId: reviewId,
+          score: row.score,
+          total: row.total,
+          submittedAt: row.submitted_at,
+          questions,
+        });
+      }
 
       if (body.mode === 'exam_paper') {
         // Where the questions come from: the course's own professor sheets, the student's own solved
@@ -2501,53 +2589,8 @@ Return ONLY valid JSON matching this schema:
           const c = Number(got?.choice);
           return Number.isFinite(c) ? c : -1;
         };
-        // A paper written before solutions were stored has none to reveal. They are written once,
-        // here at submission, from the question and the option that was marked correct, and saved on
-        // the attempt so the page never pays for them again. A failure here never blocks the grade.
-        const generated = new Map<number, any>();
-        const missing = qs.filter((q: any) => !(Array.isArray(q?.solution?.steps) && q.solution.steps.length));
-        if (missing.length) {
-          try {
-            const ask = `You are writing the worked solution for questions on a mathematics exam that has already been marked. For each question, show how the marked option is reached: the method, the algebra, and the final answer.
-
-${missing
-  .map(
-    (q: any) =>
-      `Question ${q.n}: ${q.question}\n${(q.options || [])
-        .map((o: string, k: number) => `${k + 1}) ${o}`)
-        .join('\n')}\nMarked correct: option ${Number(q.correct) + 1}, "${String(q.options?.[Number(q.correct)] ?? '')}"`,
-  )
-  .join('\n\n')}
-
-Rules:
-- Do not solve to a different option: the marked option is the answer, and the steps must land on it.
-- One short step per line, in order, plain notation, no LaTeX, no dollar signs.
-- Return ONLY lines of the form S<question number>: <step>, and nothing else.`;
-            const out = await runChain(ask, [{ text: ask }], false, '', false, { budgetMs: 45000 });
-            const said = String(out?.text || '');
-            const byNumber = new Map<number, string[]>();
-            for (const m of said.matchAll(/(?:^|\n)\s*S\s*(\d+)\s*:\s*([^\n]*)/g)) {
-              const n = Number(m[1]);
-              const line = String(m[2] || '').trim().slice(0, 400);
-              if (!Number.isFinite(n) || !line) continue;
-              const cur = byNumber.get(n) || [];
-              if (cur.length < 14) cur.push(line);
-              byNumber.set(n, cur);
-            }
-            const sols: Record<string, any> = {};
-            for (const [n, lines] of byNumber) {
-              if (!lines.length) continue;
-              const sol = { intro: '', steps: lines.map((text) => ({ text, math: '' })), closing: '', closingMath: '' };
-              sols[String(n)] = sol;
-              generated.set(n, sol);
-            }
-            if (Object.keys(sols).length) {
-              await rpcAs('exam_store_solutions', { p_id: attemptId, p_user: examUser.id, p_solutions: sols }, true);
-            }
-          } catch (_e) {
-            // fail open: the review still shows the correct option, just without the steps
-          }
-        }
+        // Solutions for an older paper are written once, here, and saved with the attempt.
+        const generated = await writeMissingSolutions(qs, attemptId, examUser.id);
         const results = qs.map((q: any) => {
           const right = Number(q.correct);
           const ok = choiceFor(Number(q.n)) === right;
