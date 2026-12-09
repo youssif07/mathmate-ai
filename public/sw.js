@@ -3,7 +3,7 @@
 // new deploy reaches the phone on the next load. The cache is only a fallback for offline use.
 // Nothing cross-origin is touched, so the Google sign-in redirect, the Supabase calls and the KaTeX
 // CDN behave exactly as they do without it.
-const VERSION = 'v19';
+const VERSION = 'v20';
 const ASSET_CACHE = `mathmate-assets-${VERSION}`;
 // The page cache carries the version too. Keeping it across a version bump left a phone holding the
 // previous build's shell, whose script names the new deploy no longer publishes: the cached page then
@@ -79,11 +79,13 @@ self.addEventListener('fetch', (event) => {
         const raceWith = (ms) =>
           Promise.race([fresh, new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), ms))]);
         if (hit) {
+          // Network first. A cached shell can name a script the current deploy no longer publishes,
+          // and the page then sticks on its loading screen forever; the cache is only the fallback.
           try {
-            const res = await raceWith(1500);
+            const res = await raceWith(6000);
             if (res && res.ok) return res;
           } catch (_e) {
-            // slow network: the cached shell answers now
+            // slow or offline: the cached shell answers
           }
           event.waitUntil(fresh.catch(() => null));
           return hit;
