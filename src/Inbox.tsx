@@ -526,7 +526,7 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
           </span>
           <button
             onClick={() => void deleteAll()}
-            disabled={busy || !shownThreads.length}
+            disabled={busy || !threads.length || !!tneedle}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-300 text-rose-600 text-xs font-semibold disabled:opacity-60 dark:border-rose-900 dark:text-rose-400"
           >
             <Trash2 className="w-3.5 h-3.5" />
