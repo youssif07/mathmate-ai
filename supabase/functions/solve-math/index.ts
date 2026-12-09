@@ -700,6 +700,11 @@ const checkUsage = async (user: { id: string; email: string }) => {
   let balance = typeof profile.balance === 'number' ? profile.balance : null;
   let balanceDate = profile.balanceDate || null;
   let foldedBonus = 0;
+  // Every change to the balance is written to the ledger as it happens, so the admin breakdown is a
+  // sum of recorded events and never a subtraction worked out after the fact.
+  const opening = typeof profile.balance === 'number' ? profile.balance : 0;
+  let seeded = false;
+  let rolloverDelta = 0;
   if (balance === null) {
     // First read under the balance model: seed it from the old daily counter so nothing is lost.
     let usedToday = 0;
@@ -714,8 +719,10 @@ const checkUsage = async (user: { id: string; email: string }) => {
     }
     balance = Math.max(0, limit + bonus - usedToday);
     balanceDate = today;
+    seeded = true;
   } else if (balanceDate !== today) {
     const days = Math.max(0, Math.round((Date.parse(today) - Date.parse(balanceDate || today)) / 86400000));
+    rolloverDelta = limit * days;
     balance = balance + limit * days;
     balanceDate = today;
   }
@@ -725,23 +732,40 @@ const checkUsage = async (user: { id: string; email: string }) => {
     balance = balance + bonus;
     foldedBonus = bonus;
   }
+  const events: { kind: string; delta: number; note: string }[] = [];
+  if (seeded) {
+    events.push({ kind: 'daily', delta: balance - opening - foldedBonus, note: 'starting balance' });
+  } else if (rolloverDelta !== 0) {
+    events.push({ kind: 'daily', delta: rolloverDelta, note: 'the tier each day' });
+  }
+  if (foldedBonus > 0) events.push({ kind: 'promo', delta: foldedBonus, note: 'promo codes redeemed' });
   if (profile.balance !== balance || profile.balanceDate !== balanceDate || foldedBonus > 0) {
-    await saveBalance(user.id, balance, balanceDate, foldedBonus > 0);
+    await saveBalance(user.id, balance, balanceDate, foldedBonus > 0, events);
   }
   // No reset time: the balance is a running total, so nothing is taken away at any hour. The page
   // says the leftover carries over instead of showing a countdown to a reset.
   return { allowed: balance > 0, tier, limit: balance, used: 0, balance, resetsAt: '', daily: limit, role: profile.role, referralCode: profile.referralCode };
 };
 
-const saveBalance = async (userId: string, balance: number, date: string, clearBonus: boolean) => {
+const saveBalance = async (userId: string, balance: number, date: string, clearBonus: boolean, events: { kind: string; delta: number; note: string }[] = []) => {
   try {
     const patch: Record<string, unknown> = { solve_balance: balance, balance_date: date };
     if (clearBonus) patch.bonus_solves = 0;
-    await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + userId, {
+    const res = await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + userId, {
       method: 'PATCH',
       headers: { ...serverHeaders(), Prefer: 'return=minimal' },
       body: JSON.stringify(patch),
     }, 4000);
+    // Only write the ledger rows once the balance itself is stored, so the two never drift apart.
+    if (!res.ok) return;
+    for (const ev of events) {
+      if (!ev.delta) continue;
+      await fetchWithTimeout(SUPABASE_URL_ENV + '/rest/v1/rpc/log_balance', {
+        method: 'POST',
+        headers: { ...serverHeaders(), Prefer: 'return=minimal' },
+        body: JSON.stringify({ p_user: userId, p_kind: ev.kind, p_delta: ev.delta, p_note: ev.note }),
+      }, 4000);
+    }
   } catch (_e) {
     // the next read recomputes the same balance from the stored values
   }
