@@ -2,56 +2,86 @@
 /**
  * MathMate security probe.
  *
- * Replays the attack matrix from the 9 December review, read-only, and exits non-zero on any
- * regression. Nothing here writes: every attack is expected to be refused by the database, and the
- * checks that call a function call one that raises before it touches a row.
+ * Replays the attack matrix from the 9 December review and exits non-zero on any regression.
  *
- * It never signs in as the owner or as any admin, and it never types a password. The student checks
- * run through the Supabase Management API inside a transaction that switches the role to
- * `authenticated` with the demo student's claims, then rolls back.
+ * Two modes:
  *
- * Usage:
  *   node scripts/security-probe.mjs
+ *     Public mode. Needs no secrets at all: it reads the live site, takes the Supabase URL and the
+ *     publishable key out of the app bundle the site already serves to every visitor (the same key
+ *     a browser holds), and attacks the anonymous surface with it. This is the mode an unattended
+ *     hourly check runs, and the regression it catches is the realistic one: a table left readable,
+ *     a grant or policy left open, an admin function handed to the public.
  *
- * Environment:
- *   SUPABASE_PROJECT_REF            project ref (default fdgdpntrusmownweofpo)
- *   SUPABASE_ANON_KEY               the public anon key (required)
- *   SUPABASE_MANAGEMENT_TOKEN_FILE  file holding a Supabase personal access token (required);
- *                                   this is a server key, not the owner's login
- *   PROBE_STUDENT_ID                the student the checks impersonate (default: the demo account)
+ *   node scripts/security-probe.mjs --full
+ *     Full mode. Adds the signed-in student attacks and the ledger reconciliation, which need the
+ *     Supabase Management API. It reads a personal access token from SUPABASE_MANAGEMENT_TOKEN_FILE.
+ *     Without that file it refuses to run rather than pretending the matrix passed.
  *
- * Exit codes: 0 all checks passed, 1 a regression was found, 2 the probe could not run.
+ * Nothing here writes. Every attack is one the database must refuse, and the calls that reach a
+ * function call one that raises before it touches a row. It never signs in as the owner or as any
+ * admin: an admin impersonation would make admin_adjust_balance succeed and actually move money.
  */
 
 import { readFileSync } from 'node:fs';
 
-const REF = process.env.SUPABASE_PROJECT_REF || 'fdgdpntrusmownweofpo';
-const ANON = process.env.SUPABASE_ANON_KEY || '';
+const FULL = process.argv.includes('--full');
+const SITE = process.env.MATHEMATE_SITE || 'https://youssif07.github.io/mathmate-ai/';
+const STUDENT = process.env.PROBE_STUDENT_ID || '83bce17f-95c0-4f64-82f2-b23e09c38447';
 const TOKEN_FILE =
   process.env.SUPABASE_MANAGEMENT_TOKEN_FILE ||
   '/home/sandbox/.vault/supabase-access-token-mathmate-ai-956359/password';
-const STUDENT = process.env.PROBE_STUDENT_ID || '83bce17f-95c0-4f64-82f2-b23e09c38447';
-
-const API = 'https://api.supabase.com';
-const REST = `https://${REF}.supabase.co`;
 
 function die(msg) {
   console.error(`PROBE CANNOT RUN: ${msg}`);
   process.exit(2);
 }
 
-let token = '';
-try {
-  token = readFileSync(TOKEN_FILE, 'utf8').trim();
-} catch (e) {
-  die(`cannot read the management token at ${TOKEN_FILE}: ${e.message}`);
+/** The Supabase URL and the browser-visible key, exactly as the live site hands them to a visitor. */
+async function discover() {
+  if (process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY) {
+    return { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_ANON_KEY, source: 'environment' };
+  }
+  let html;
+  try {
+    html = await (await fetch(SITE, { redirect: 'follow' })).text();
+  } catch (e) {
+    die(`could not read ${SITE}: ${e.message}`);
+  }
+  const bundlePath = (html.match(/assets\/index-[A-Za-z0-9_-]+\.js/) || [])[0];
+  if (!bundlePath) die(`no app bundle link found in ${SITE}`);
+  let js;
+  try {
+    js = await (await fetch(new URL(bundlePath, SITE))).text();
+  } catch (e) {
+    die(`could not read ${bundlePath}: ${e.message}`);
+  }
+  const url = (js.match(/https:\/\/[a-z0-9]+\.supabase\.co/) || [])[0];
+  // New-style publishable keys look like sb_publishable_...; older projects ship an anon JWT.
+  const key =
+    (js.match(/sb_publishable_[A-Za-z0-9_-]+/) || [])[0] ||
+    (js.match(/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/) || [])[0];
+  if (!url) die('the bundle does not name a Supabase project URL');
+  if (!key) die('the bundle does not carry a public Supabase key');
+  return { url, key, source: `${SITE} (${bundlePath})` };
 }
-if (!token) die(`the management token file ${TOKEN_FILE} is empty`);
-if (!ANON) die('SUPABASE_ANON_KEY is not set');
+
+let cfg;
+let token = '';
+let API = '';
+
+function loadToken() {
+  try {
+    token = readFileSync(TOKEN_FILE, 'utf8').trim();
+  } catch (e) {
+    die(`--full needs a management token and ${TOKEN_FILE} is not readable: ${e.message}`);
+  }
+  if (!token) die(`--full needs a management token and ${TOKEN_FILE} is empty`);
+}
 
 /** Run one SQL statement as the project owner role (never as a person's account). */
 async function sql(query) {
-  const res = await fetch(`${API}/v1/projects/${REF}/database/query`, {
+  const res = await fetch(`${API}/v1/projects/${cfg.ref}/database/query`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query }),
@@ -75,19 +105,31 @@ async function asStudent(stmt) {
   );
 }
 
-/** One unauthenticated call with the public anon key. */
+/** One unauthenticated call with the key a browser holds. */
 async function asAnon(path, method = 'GET', body) {
-  const res = await fetch(REST + path, {
+  const res = await fetch(cfg.url + path, {
     method,
-    headers: {
-      apikey: ANON,
-      Authorization: `Bearer ${ANON}`,
-      'Content-Type': 'application/json',
-    },
+    headers: { apikey: cfg.key, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, text: (await res.text()).slice(0, 300) };
+  return { status: res.status, ok: res.ok, text: (await res.text()).slice(0, 300) };
 }
+
+// Argument names of the functions a browser must not be able to call. Public mode has no catalog to
+// ask, so it uses this list; --full asks the database instead. A function missing from this list is
+// only checked for "did not succeed", never for a specific refusal.
+const KNOWN_ARGS = {
+  exam_void: ['p_id', 'p_kind'],
+  exam_save_grade: ['p_id', 'p_user', 'p_results', 'p_score'],
+  exam_submit: ['p_id', 'p_answers'],
+  log_balance: ['p_user', 'p_kind', 'p_delta', 'p_note'],
+  admin_adjust_balance: ['target_user', 'delta'],
+  admin_balance_breakdown: ['p_user'],
+  admin_user_exams: ['p_user'],
+  redeem_promo: ['p_code'],
+  decrement_solve_balance: ['p_user_id'],
+  claim_daily: ['p_user_id', 'p_day'],
+};
 
 const results = [];
 function record(name, ok, detail) {
@@ -96,7 +138,7 @@ function record(name, ok, detail) {
 }
 
 /** A call that must be refused, with the reason we expect in the answer. */
-async function mustRefuse(name, run, expect) {
+async function mustRefuse(name, run, expect, allowUnknownSignature = false) {
   let r;
   try {
     r = await run();
@@ -109,6 +151,12 @@ async function mustRefuse(name, run, expect) {
     record(name, false, 'the call was ALLOWED');
     return;
   }
+  // Without a catalog the probe cannot always build a matching signature. That answer proves
+  // nothing either way, so it is reported as a skip rather than a pass or a false alarm.
+  if (allowUnknownSignature && text.includes('pgrst202')) {
+    console.log(`skip  ${name} (the probe does not know this function's arguments without the management token)`);
+    return;
+  }
   if (expect && !text.includes(expect.toLowerCase())) {
     record(name, false, `refused, but not for the expected reason: ${text.slice(0, 160)}`);
     return;
@@ -117,10 +165,21 @@ async function mustRefuse(name, run, expect) {
 }
 
 async function main() {
-  console.log(`MathMate security probe - ${new Date().toISOString()} - project ${REF}`);
-  console.log(`student impersonated: ${STUDENT}\n`);
+  cfg = await discover();
+  cfg.ref = (cfg.url.match(/https:\/\/([a-z0-9]+)\.supabase\.co/) || [])[1] || '';
+  API = 'https://api.supabase.com';
+  if (FULL) loadToken();
 
-  // ---- 1. Anonymous visitor: no account, public key only --------------------------------
+  console.log(
+    `MathMate security probe - ${new Date().toISOString()} - ${FULL ? 'FULL' : 'public'} mode`,
+  );
+  console.log(`project: ${cfg.ref}   key from: ${cfg.source}\n`);
+
+  // ---- 0. The backend is answering at all ------------------------------------------------
+  const health = await asAnon('/auth/v1/health');
+  record('the backend answers a public health check', health.ok, `HTTP ${health.status}`);
+
+  // ---- 1. Anonymous visitor: public key only ---------------------------------------------
   const anonTables = ['balance_events', 'exam_attempts', 'profiles', 'admin_audit', 'promo_redemptions'];
   for (const t of anonTables) {
     await mustRefuse(`anon cannot read ${t}`, () => asAnon(`/rest/v1/${t}?select=*&limit=1`), 'permission denied');
@@ -130,6 +189,10 @@ async function main() {
     () => asAnon('/rest/v1/balance_events', 'POST', { user_id: STUDENT, kind: 'promo', delta: 500 }),
     'permission denied',
   );
+
+  // PostgREST only reaches the permission check once it has resolved the function, so ask the
+  // database for each function's input argument names and send them as nulls. A call that cannot be
+  // resolved would answer "no such function", which proves nothing about its grants.
   const anonFns = [
     'exam_void',
     'exam_save_grade',
@@ -142,161 +205,158 @@ async function main() {
     'decrement_solve_balance',
     'claim_daily',
   ];
-  // PostgREST only reaches the permission check once it has resolved the function, so the probe asks
-  // the catalog for each function's argument names and sends them as nulls. A call that cannot be
-  // resolved would answer "no such function", which proves nothing about its grants.
-  const sig = await sql(`
-    select p.proname as fn,
+  let argNames = {};
+  if (FULL) {
+    const sig = await sql(`
+      select p.proname as fn,
              case when p.proargnames is null then array[]::text[]
                   else p.proargnames[1:p.pronargs] end as args
-      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public' and p.prosecdef`);
-  const argNames = {};
-  for (const row of sig.ok ? sig.body || [] : []) argNames[row.fn] = row.args || [];
-
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.prosecdef`);
+    if (sig.ok) for (const row of sig.body || []) argNames[row.fn] = row.args || [];
+  }
   for (const fn of anonFns) {
-    const args = argNames[fn];
-    if (!args) {
-      console.log(`skip  ${fn} is not in this database`);
-      continue;
-    }
-    const params = Object.fromEntries(args.map((a) => [a, null]));
+    const args = argNames[fn] || KNOWN_ARGS[fn];
+    const params = args ? Object.fromEntries(args.map((a) => [a, null])) : {};
     await mustRefuse(
       `anon cannot call ${fn}`,
       () => asAnon(`/rest/v1/rpc/${fn}`, 'POST', params),
+      args ? 'permission denied' : '',
+      !FULL && !args,
+    );
+  }
+
+  // ---- 2. Signed-in student (full mode only) ---------------------------------------------
+  if (FULL) {
+    const other = await sql(
+      `select id from public.exam_attempts where user_id <> '${STUDENT}' order by started_at desc limit 1`,
+    );
+    const otherAttempt = Array.isArray(other.body) && other.body[0] ? other.body[0].id : null;
+
+    if (otherAttempt) {
+      await mustRefuse(
+        "student cannot void another student's attempt",
+        () => asStudent(`select public.exam_void('${otherAttempt}','probe');`),
+        'no such exam',
+      );
+      await mustRefuse(
+        "student cannot open another student's attempt",
+        () => asStudent(`select * from public.exam_get('${otherAttempt}');`),
+        'no such exam',
+      );
+    } else {
+      console.log('skip  no attempt owned by another account to attack with');
+    }
+
+    await mustRefuse(
+      'student cannot give itself solves',
+      () => asStudent(`select public.admin_adjust_balance('${STUDENT}', 100);`),
+      'not authorized',
+    );
+    await mustRefuse(
+      "student cannot read another user's breakdown",
+      () => asStudent(`select * from public.admin_balance_breakdown('${STUDENT}');`),
+      'not authorized',
+    );
+    await mustRefuse(
+      "student cannot read another user's exams",
+      () => asStudent(`select * from public.admin_user_exams('${STUDENT}');`),
+      'not authorized',
+    );
+    await mustRefuse(
+      'student cannot call exam_save_grade (forge a grade)',
+      () => asStudent(`select public.exam_save_grade(gen_random_uuid(),'${STUDENT}','[]'::jsonb,99);`),
       'permission denied',
     );
-  }
-
-  // ---- 2. Signed-in student ------------------------------------------------------------
-  const other = await sql(
-    `select id from public.exam_attempts where user_id <> '${STUDENT}' order by started_at desc limit 1`,
-  );
-  const otherAttempt = Array.isArray(other.body) && other.body[0] ? other.body[0].id : null;
-
-  if (otherAttempt) {
     await mustRefuse(
-      "student cannot void another student's attempt",
-      () => asStudent(`select public.exam_void('${otherAttempt}','probe');`),
-      'no such exam',
+      'student cannot un-void its own attempt',
+      () =>
+        asStudent(
+          `update public.exam_attempts set status='graded', score=99, void_reason=null where user_id='${STUDENT}' returning id;`,
+        ),
+      'permission denied',
     );
     await mustRefuse(
-      "student cannot open another student's attempt",
-      () => asStudent(`select * from public.exam_get('${otherAttempt}');`),
-      'no such exam',
+      'student cannot write its own balance',
+      () => asStudent(`update public.profiles set solve_balance = 9999 where user_id='${STUDENT}' returning user_id;`),
+      'permission denied',
     );
-  } else {
-    console.log('skip  no attempt owned by another account to attack with');
+    await mustRefuse(
+      'student cannot insert into balance_events',
+      () => asStudent(`insert into public.balance_events(user_id,kind,delta) values ('${STUDENT}','promo',500);`),
+      'permission denied',
+    );
+    await mustRefuse(
+      'student cannot read balance_events',
+      () => asStudent('select count(*) from public.balance_events;'),
+      'permission denied',
+    );
+    await mustRefuse(
+      'student cannot read exam_attempts directly',
+      () => asStudent('select count(*) from public.exam_attempts;'),
+      'permission denied',
+    );
+    await mustRefuse(
+      'a guessed promo code is refused',
+      () => asStudent(`select public.redeem_promo('PROBE-NOT-A-CODE');`),
+      'invalid_code',
+    );
+
+    // ---- 3. Structure: no function is executable by the public ---------------------------
+    const acl = await sql(`
+      select p.proname as fn,
+             coalesce(array_to_string(p.proacl,' '),'DEFAULT') as acl
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.prosecdef
+       order by 1`);
+    if (!acl.ok) {
+      record('function grants readable', false, acl.text.slice(0, 160));
+    } else {
+      const open = (acl.body || []).filter((r) => {
+        const a = String(r.acl || '');
+        // A default ACL grants EXECUTE to PUBLIC; an explicit ACL lists roles one by one.
+        return a === 'DEFAULT' || /(^|\s)=X\//.test(a);
+      });
+      record(
+        'no security-definer function is executable by the public',
+        open.length === 0,
+        open.map((r) => r.fn).join(', '),
+      );
+    }
+
+    // ---- 4. The ledger still sums to every stored balance ---------------------------------
+    // A balance is a running total written by the ledger: the stored figure must equal the sum of
+    // its events exactly. The allowance for days since the account was last opened is in neither
+    // side until it is written, so it does not enter this check.
+    const ledger = await sql(`
+      select count(*) filter (where solve_balance <> events) as bad,
+             coalesce(sum(abs(solve_balance - events)),0) as worst,
+             count(*) as accounts
+        from (
+          select p.user_id, p.solve_balance,
+                 coalesce((select sum(delta) from public.balance_events b where b.user_id = p.user_id),0) as events
+            from public.profiles p
+        ) t`);
+    if (!ledger.ok) {
+      record('ledger reconciles', false, ledger.text.slice(0, 200));
+    } else {
+      const row = (ledger.body || [])[0] || {};
+      record(
+        `ledger sums to the stored balance on every account (${row.accounts} accounts)`,
+        Number(row.bad) === 0,
+        `${row.bad} account(s) off, total difference ${row.worst}`,
+      );
+    }
   }
 
-  await mustRefuse(
-    'student cannot give itself solves',
-    () => asStudent(`select public.admin_adjust_balance('${STUDENT}', 100);`),
-    'not authorized',
-  );
-  await mustRefuse(
-    "student cannot read another user's breakdown",
-    () => asStudent(`select * from public.admin_balance_breakdown('${STUDENT}');`),
-    'not authorized',
-  );
-  await mustRefuse(
-    "student cannot read another user's exams",
-    () => asStudent(`select * from public.admin_user_exams('${STUDENT}');`),
-    'not authorized',
-  );
-  await mustRefuse(
-    'student cannot call exam_save_grade (forge a grade)',
-    () => asStudent(`select public.exam_save_grade(gen_random_uuid(),'${STUDENT}','[]'::jsonb,99);`),
-    'permission denied',
-  );
-  await mustRefuse(
-    'student cannot un-void its own attempt',
-    () =>
-      asStudent(
-        `update public.exam_attempts set status='graded', score=99, void_reason=null where user_id='${STUDENT}' returning id;`,
-      ),
-    'permission denied',
-  );
-  await mustRefuse(
-    'student cannot write its own balance',
-    () => asStudent(`update public.profiles set solve_balance = 9999 where user_id='${STUDENT}' returning user_id;`),
-    'permission denied',
-  );
-  await mustRefuse(
-    'student cannot insert into balance_events',
-    () => asStudent(`insert into public.balance_events(user_id,kind,delta) values ('${STUDENT}','promo',500);`),
-    'permission denied',
-  );
-  await mustRefuse(
-    'student cannot read balance_events',
-    () => asStudent('select count(*) from public.balance_events;'),
-    'permission denied',
-  );
-  await mustRefuse(
-    'student cannot read exam_attempts directly',
-    () => asStudent('select count(*) from public.exam_attempts;'),
-    'permission denied',
-  );
-  await mustRefuse(
-    'a guessed promo code is refused',
-    () => asStudent(`select public.redeem_promo('PROBE-NOT-A-CODE');`),
-    'invalid_code',
-  );
-
-  // ---- 3. Structure: no function added is executable by the public ----------------------
-  const acl = await sql(`
-    select p.proname as fn,
-           coalesce(array_to_string(p.proacl,' '),'DEFAULT') as acl
-      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public' and p.prosecdef
-     order by 1`);
-  if (!acl.ok) {
-    record('function grants readable', false, acl.text.slice(0, 160));
-  } else {
-    const open = (acl.body || []).filter((r) => {
-      const a = String(r.acl || '');
-      // A default ACL grants EXECUTE to PUBLIC; an explicit ACL lists roles one by one.
-      return a === 'DEFAULT' || /(^|\s)=X\//.test(a);
-    });
-    record(
-      'no security-definer function is executable by the public',
-      open.length === 0,
-      open.map((r) => r.fn).join(', '),
-    );
-  }
-
-  // ---- 4. The ledger still sums to every stored balance --------------------------------
-  // A balance is a running total written by the ledger: the stored figure must equal the sum of its
-  // events exactly. The daily allowance for days since the account was last opened is not in either
-  // side until it is written, so it does not enter this check.
-  const ledger = await sql(`
-    select count(*) filter (where solve_balance <> events) as bad,
-           coalesce(sum(abs(solve_balance - events)),0) as worst,
-           count(*) as accounts
-      from (
-        select p.user_id, p.solve_balance,
-               coalesce((select sum(delta) from public.balance_events b where b.user_id = p.user_id),0) as events
-          from public.profiles p
-      ) t`);
-  if (!ledger.ok) {
-    record('ledger reconciles', false, ledger.text.slice(0, 200));
-  } else {
-    const row = (ledger.body || [])[0] || {};
-    record(
-      `ledger sums to the stored balance on every account (${row.accounts} accounts)`,
-      Number(row.bad) === 0,
-      `${row.bad} account(s) off, total difference ${row.worst}`,
-    );
-  }
-
-  // ---- Result --------------------------------------------------------------------------
+  // ---- Result ----------------------------------------------------------------------------
   const failed = results.filter((r) => !r.ok);
   console.log('');
   if (failed.length) {
     console.log(`REGRESSION: ${failed.length} of ${results.length} checks failed - ${failed[0].name}: ${failed[0].detail}`);
     process.exit(1);
   }
-  console.log(`OK: all ${results.length} checks passed`);
+  console.log(`OK: all ${results.length} checks passed (${FULL ? 'full' : 'public'} mode)`);
 }
 
 main().catch((e) => {
