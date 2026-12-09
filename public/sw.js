@@ -3,11 +3,14 @@
 // new deploy reaches the phone on the next load. The cache is only a fallback for offline use.
 // Nothing cross-origin is touched, so the Google sign-in redirect, the Supabase calls and the KaTeX
 // CDN behave exactly as they do without it.
-const VERSION = 'v6';
+const VERSION = 'v7';
 const ASSET_CACHE = `mathmate-assets-${VERSION}`;
-// The page cache keeps a name with no version in it on purpose: a version bump must never leave
-// a phone with no shell to paint while the network is slow.
-const PAGE_CACHE = 'mathmate-pages';
+// The page cache carries the version too. Keeping it across a version bump left a phone holding the
+// previous build's shell, whose script names the new deploy no longer publishes: the cached page then
+// asks for an asset that answers 404 and the app never boots, however many times it is reloaded.
+// Versioned, the shell and the assets it points at always come from the same build. The install step
+// below fills the new cache before this worker takes over, so a slow network still has a shell.
+const PAGE_CACHE = `mathmate-pages-${VERSION}`;
 
 const SHELL_URL = new URL('./index.html', self.location).href;
 
@@ -31,10 +34,10 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      // Drop every cache from an older version, so an old bundle can never be served again.
+      // Drop every cache from an older version, so an old bundle can never be served again: the old
+      // assets AND the old shell go together, which is what stops a cached page pointing at a script
+      // that no longer exists.
       const keep = new Set([ASSET_CACHE, PAGE_CACHE]);
-      // PAGE_CACHE has a stable name, so the shell survives a version bump and a slow network still
-      // has something to paint.
       const names = await caches.keys();
       await Promise.all(
         names.filter((n) => n.startsWith('mathmate-') && !keep.has(n)).map((n) => caches.delete(n)),
