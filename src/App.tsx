@@ -348,7 +348,13 @@ type Tab = 'dashboard' | 'account' | 'solver' | 'history' | 'courses' | 'exam' |
 const TABS: Tab[] = ['dashboard', 'account', 'solver', 'history', 'courses', 'exam', 'papers', 'inbox', 'support', 'admin', 'users', 'passes', 'uploads', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
-  return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
+  const head = raw.split('/')[0];
+  return (TABS as string[]).includes(head) ? (head as Tab) : 'solver';
+};
+// An email links to #/inbox/<thread id> so the student lands on that conversation after signing in.
+const threadFromHash = (): string => {
+  const m = String(window.location.hash || '').match(/^#\/?inbox\/([0-9a-fA-F-]{36})/);
+  return m ? m[1] : '';
 };
 
 export default function App({ userEmail = '', onSignOut, role = 'student', roleReady = true }: { userEmail?: string; onSignOut?: () => void; role?: string; roleReady?: boolean } = {}) {
@@ -356,6 +362,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [askUnread, setAskUnread] = useState(0);
   // Unread Inbox threads, for the same reason: the badge should show before the page is opened.
   const [inboxUnread, setInboxUnread] = useState(0);
+  const [deepThread, setDeepThread] = useState<string>(() => threadFromHash());
   // Practice-pass requests waiting on an admin, for the same reason.
   const [passPending, setPassPending] = useState(0);
   // A message that arrives while he is on another page: a banner from the top with a 10s bar.
@@ -655,12 +662,21 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
 
   // Keep the address bar in step with the page, and follow the back/forward buttons.
   useEffect(() => {
+    // Keep the thread id in the address bar while a link has it open, so a refresh lands there too.
+    if (deepThread && activeTab === 'inbox') {
+      const want = '#/inbox/' + deepThread;
+      if (window.location.hash !== want) window.location.hash = want;
+      return;
+    }
     const want = '#/' + activeTab;
     if (window.location.hash !== want) window.location.hash = want;
-  }, [activeTab]);
+  }, [activeTab, deepThread]);
 
   useEffect(() => {
-    const onHash = () => setActiveTab(tabFromHash());
+    const onHash = () => {
+      setDeepThread(threadFromHash());
+      setActiveTab(tabFromHash());
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -2953,7 +2969,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
         {activeTab === 'inbox' && (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5">
-            <Inbox role={role} lang={lang} />
+            <Inbox role={role} lang={lang} initialThread={deepThread} />
           </div>
         )}
 

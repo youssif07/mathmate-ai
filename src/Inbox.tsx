@@ -89,7 +89,7 @@ const friendly = (raw: string, ar: boolean) => {
   return raw;
 };
 
-export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' }) {
+export default function Inbox({ role, lang, initialThread }: { role: string; lang: 'en' | 'ar'; initialThread?: string }) {
   const ar = lang === 'ar';
   const db = supabase as NonNullable<typeof supabase>;
   const staff = ['owner', 'admin'].includes(role);
@@ -243,6 +243,15 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   useEffect(() => {
     void loadThreads();
   }, [loadThreads]);
+
+  // An email link opens this page with the thread id, so land straight on that conversation.
+  useEffect(() => {
+    if (!initialThread) return;
+    const t = window.setTimeout(() => {
+      if (openIdRef.current !== initialThread) void openThread(initialThread);
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [initialThread, openThread]);
 
   useEffect(() => {
     openThreadRef.current = (id: string) => void openThread(id);
