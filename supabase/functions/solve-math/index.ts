@@ -685,8 +685,9 @@ const checkUsage = async (user: { id: string; email: string }) => {
   } catch (_e) {
     // keep the free default
   }
-  // The per-user override is the limit; only the usage counter resets every 24 hours.
-  if (override !== null) limit = override;
+  // The per-user override is no longer a limit. An admin's number is a one-time credit added to the
+  // balance when it is set (admin_set_limit), so the daily figure is always the account's own tier.
+  // A value left over from the old meaning would otherwise hand out that number every single day.
   const bonus = typeof (profile as any).bonus === 'number' ? (profile as any).bonus : 0;
   if (limit < 0) return { allowed: true, tier, limit, used: 0, resetsAt: '', role: profile.role, referralCode: profile.referralCode };
   // Promo problems are added on top, with no ceiling: a code that adds a million adds a million.
