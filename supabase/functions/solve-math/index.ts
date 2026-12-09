@@ -1467,11 +1467,11 @@ Deno.serve(async (req) => {
     // the client still sends and walks the chain in its own order.
     const openRouterKey = Deno.env.get('OPENROUTER_API_KEY');
     const provider = 'auto';
-    const requestedModel = '';
+    let requestedModel = '';
     // Open Math is not a course: no professor style, no retrieved documents, no course instructions.
     const openMath = body.openMath === true || !body.course || body.course.id === 'open-math';
 
-    const preferredId = 'auto';
+    let preferredId = 'auto';
 
     // Try the visitor's provider first, then the rest of the configured chain. Only a request that
     // no provider could serve comes back as an error, and that error names the whole chain.
@@ -2757,7 +2757,18 @@ Return ONLY valid JSON:
       } catch (_e) {
         // the panel simply shows no streak
       }
+      let laneChoices: { id: string; label: string }[] = [];
+      if (rankOf(u.role) >= 3) {
+        try {
+          laneChoices = (await loadLanes())
+            .filter((l) => l.enabled)
+            .map((l) => ({ id: l.id + '::' + l.model, label: (l.label || l.id) + ' \u00b7 ' + l.model }));
+        } catch (_e) {
+          laneChoices = [];
+        }
+      }
       return jsonResponse({
+        lanes: laneChoices,
         streak,
         todayDone,
         claimDay,
@@ -3113,6 +3124,46 @@ Return ONLY valid JSON:
       );
     }
 
+    // 2b-0. The owner and admins can pick which lane answers their own questions. The picker sends
+    // "provider::model" from the list the usage reply hands it. The chosen lane goes to the front of
+    // the chain and the rest still follow, so a pick that is parked or switched off falls through to
+    // the normal order instead of failing the solve. Everyone else is unaffected: no field, no read.
+    if (user) {
+      const lanePick = String((body as any).laneId || '').trim();
+      if (lanePick && lanePick !== 'auto') {
+        let pickRole = '';
+        try {
+          const prLane = await fetchWithTimeout(
+            SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + user.id + '&select=role',
+            { headers: serverHeaders() },
+            2500,
+          );
+          if (prLane.ok) {
+            const rowsLane: any = await prLane.json().catch(() => null);
+            pickRole = String((Array.isArray(rowsLane) ? rowsLane[0] : null)?.role || '');
+          }
+        } catch (_e) {
+          pickRole = '';
+        }
+        if (rankOf(pickRole) >= 3) {
+          const [pickId, pickModel] = lanePick.split('::');
+          try {
+            const allLanes = await loadLanes();
+            const hit = allLanes.find(
+              (l) => l.enabled && l.id === pickId && (!pickModel || l.model === pickModel),
+            );
+            if (hit) {
+              // The chain is keyed by the lane's provider, not by the lane row's id.
+              preferredId = hit.provider;
+              requestedModel = hit.model;
+            }
+          } catch (_e) {
+            // a lane list that cannot be read leaves the solve on the normal chain
+          }
+        }
+      }
+    }
+
     // 2b. Pace per account. A completed solve starts a one-minute cooldown; the next question from
     // the same account inside that minute is refused with the seconds left, not a bare error.
     // An exam never passes through here: exam_paper and exam_grade return further up, so a paper in
@@ -3297,7 +3348,7 @@ STRICT RULES:
 Student Question:
 ${body.question || ''}` }];
 
-    const solveModel = '';
+    const solveModel = requestedModel;
     const questionText = `${systemPrompt}
 
 Student Question:
