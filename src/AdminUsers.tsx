@@ -203,29 +203,21 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     setBusy(null);
   };
 
-  const setLimit = (r: Row) => {
-    // This button adds solves once. It is not a daily allowance: an account's daily top-up is always
-    // its own tier, so a one-off gift cannot keep paying itself out every day.
-    const raw = (draft[r.user_id] ?? '').trim().toLowerCase();
-    if (!raw) {
-      setErr('Enter how many solves to add, for example 25.');
+  const adjust = (r: Row, sign: 1 | -1) => {
+    // Both buttons are one-off changes to the running balance: nothing here sets a daily allowance.
+    const raw = (draft[r.user_id] ?? '').trim();
+    const n = Math.trunc(Number(raw));
+    if (!raw || !Number.isFinite(n) || n <= 0) {
+      setErr('Enter a whole number of solves, for example 25.');
       return;
     }
-    const n = Number(raw);
-    if (!Number.isFinite(n) || Math.trunc(n) <= 0) {
-      setErr('Enter a whole number of solves to add, for example 25.');
-      return;
-    }
-    const requested = Math.trunc(n);
-    // The database caps this at 1,000 as well; saying so here means nobody is surprised by what lands.
-    const value = requested > 1000 ? 1000 : requested;
-    if (requested > 1000) {
-      if (!window.confirm(`${requested} is above the 1,000 ceiling, so it will be added as 1,000. Continue?`)) return;
-    }
+    const amount = Math.min(n, 1000);
+    const delta = sign > 0 ? amount : -amount;
+    const after = Math.max(0, r.remaining + delta);
     void run(
       r.user_id + ':limit',
-      () => supabase!.rpc('admin_set_limit', { target_user: r.user_id, new_limit: value }),
-      `${value} solves added to ${r.email} once. Their daily allowance stays at their tier.`
+      () => supabase!.rpc('admin_adjust_balance', { target_user: r.user_id, delta }),
+      `${sign > 0 ? 'Added' : 'Removed'} ${amount} solves ${sign > 0 ? 'to' : 'from'} ${r.email}. Their balance is now ${after}.`
     );
   };
 
@@ -628,11 +620,18 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                           className="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
                         <button
-                          onClick={() => setLimit(r)}
+                          onClick={() => adjust(r, 1)}
                           disabled={busy === r.user_id + ':limit'}
-                          className="px-2 py-1 rounded bg-indigo-600 text-white font-semibold disabled:opacity-50"
+                          className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold disabled:opacity-50"
                         >
-                          {t('Add solves', 'أضف حلول')}
+                          {t('Add limit', 'إضافة حد')}
+                        </button>
+                        <button
+                          onClick={() => adjust(r, -1)}
+                          disabled={busy === r.user_id + ':limit'}
+                          className="px-2 py-1 rounded bg-rose-600 text-white font-semibold disabled:opacity-50"
+                        >
+                          {t('Remove limit', 'خصم حد')}
                         </button>
                         <button
                           onClick={() => resetUsage(r)}
