@@ -27,6 +27,9 @@ export default function Account({ email, name, onNameSaved }: Props) {
   const [emailErr, setEmailErr] = useState('');
   const [pendingEmail, setPendingEmail] = useState('');
   const [confirmedAt, setConfirmedAt] = useState<string | null>(null);
+  // The address the provider actually has. After a confirmed change the stored
+  // session still carries the old address, so this page refreshes it on mount.
+  const [liveEmail, setLiveEmail] = useState(email || '');
 
   const [pwCurrent, setPwCurrent] = useState('');
   const [pwNew, setPwNew] = useState('');
@@ -40,6 +43,10 @@ export default function Account({ email, name, onNameSaved }: Props) {
   }, [name]);
 
   useEffect(() => {
+    setLiveEmail(email || '');
+  }, [email]);
+
+  useEffect(() => {
     let alive = true;
     void (async () => {
       if (!supabase) return;
@@ -47,6 +54,8 @@ export default function Account({ email, name, onNameSaved }: Props) {
       if (!alive || !data.user) return;
       setPendingEmail(String((data.user as any).new_email || ''));
       setConfirmedAt((data.user as any).email_confirmed_at || null);
+      const real = String((data.user as any).email || '');
+      if (real) setLiveEmail(real);
     })();
     return () => {
       alive = false;
@@ -79,7 +88,7 @@ export default function Account({ email, name, onNameSaved }: Props) {
       setEmailErr('Type a valid email address.');
       return;
     }
-    if (target === String(email || '').toLowerCase()) {
+    if (target === String(liveEmail || '').toLowerCase()) {
       setEmailErr('That is already your address.');
       return;
     }
@@ -99,19 +108,19 @@ export default function Account({ email, name, onNameSaved }: Props) {
       'Confirmation sent to ' +
         target +
         '. Your address stays ' +
-        email +
+        liveEmail +
         ' until you open the link in that inbox, so nothing changes if you change your mind.',
     );
   };
 
   const resendConfirmation = async () => {
-    if (!supabase || !email) return;
+    if (!supabase || !liveEmail) return;
     setEmailErr('');
     setEmailMsg('');
     setEmailBusy(true);
     const r = await supabase.auth.resend({
       type: 'signup',
-      email,
+      email: liveEmail,
       options: { emailRedirectTo: window.location.origin + window.location.pathname + '#/account' },
     });
     setEmailBusy(false);
@@ -119,14 +128,14 @@ export default function Account({ email, name, onNameSaved }: Props) {
       setEmailErr(r.error.message);
       return;
     }
-    setEmailMsg('Confirmation sent again to ' + email + '.');
+    setEmailMsg('Confirmation sent again to ' + liveEmail + '.');
   };
 
   const pwRule = (v: string) =>
     v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9]/.test(v) && /[^A-Za-z0-9]/.test(v);
 
   const savePassword = async () => {
-    if (!supabase || !email) return;
+    if (!supabase || !liveEmail) return;
     setPwErr('');
     setPwMsg('');
     if (!pwRule(pwNew)) {
@@ -138,7 +147,7 @@ export default function Account({ email, name, onNameSaved }: Props) {
       return;
     }
     setPwBusy(true);
-    const check = await supabase.auth.signInWithPassword({ email, password: pwCurrent });
+    const check = await supabase.auth.signInWithPassword({ email: liveEmail, password: pwCurrent });
     if (check.error) {
       setPwBusy(false);
       setPwErr('That is not your current password.');
@@ -192,13 +201,13 @@ export default function Account({ email, name, onNameSaved }: Props) {
       <div className={CARD}>
         <p className={LABEL}>Email</p>
         <p className="text-sm text-slate-700 dark:text-slate-300 mt-1">
-          You sign in with <span className="font-semibold">{email}</span>.
+          You sign in with <span className="font-semibold">{liveEmail}</span>.
           {confirmedAt ? ' This address is confirmed.' : ' This address is not confirmed yet.'}
         </p>
         {pendingEmail && (
           <p className="text-[12px] text-amber-600 mt-2">
             Waiting for confirmation: <span className="font-semibold">{pendingEmail}</span>. Open the link we sent
-            there to finish the change. Until then you keep signing in with {email}.
+            there to finish the change. Until then you keep signing in with {liveEmail}.
           </p>
         )}
         {!confirmedAt && (
