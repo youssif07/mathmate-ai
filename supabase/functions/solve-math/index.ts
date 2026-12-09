@@ -2070,10 +2070,23 @@ Return ONLY valid JSON:
         // no per-course cap. The check comes before the paper is written, so a student who cannot pay
         // never spends a model call. A professor or an admin is not rationed, so their paper is free.
         let cost = EXAM_COST;
+        // A practice pass the owner approved covers every paper started while it runs. The clock is
+        // read from the database, not from the page, so an old tab cannot spend a pass that has
+        // already run out, and the charge function reads the same row again when it writes.
+        let passEndsAt: string | null = null;
+        try {
+          const live = await rpcAs('practice_pass_live', { p_user: examUser.id }, true);
+          if (live) {
+            passEndsAt = String(live);
+            cost = 0;
+          }
+        } catch (_e) {
+          // a failed pass read only means the paper is charged normally
+        }
         try {
           const who = await checkUsage(examUser);
           if (isUnrationed(who?.role)) cost = 0;
-          else if (typeof who?.balance === 'number' && who.balance < EXAM_COST) return insufficient(who.balance);
+          else if (cost > 0 && typeof who?.balance === 'number' && who.balance < EXAM_COST) return insufficient(who.balance);
         } catch (_e) {
           // a failed balance read is not a refusal: the atomic charge below is the real gate
         }
@@ -2433,6 +2446,7 @@ Return ONLY valid JSON matching this schema:
           expiresAt: created.expires_at,
           cost,
           balance: created.balance,
+          passEndsAt,
           count: finalQuestions.length,
           difficulty: level,
           source,

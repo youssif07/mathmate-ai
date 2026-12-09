@@ -26,6 +26,7 @@ import {
   Users,
   Activity,
   Ticket,
+  Timer,
   Building2,
   Menu,
   X,
@@ -51,6 +52,7 @@ const Inbox = lazy(() => import('./Inbox'));
 const Support = lazy(() => import('./Support'));
 const WeakTopics = lazy(() => import('./WeakTopics'));
 const Exam = lazy(() => import('./Exam'));
+const PracticePasses = lazy(() => import('./PracticePasses'));
 const Universities = lazy(() => import('./Universities'));
 const ModelStatus = lazy(() => import('./ModelStatus'));
 
@@ -337,8 +339,8 @@ const ArMathBlock = ({ tex, depth = 0 }: { tex: string; depth?: number }) => {
   );
 };
 
-type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'exam' | 'inbox' | 'support' | 'admin' | 'users' | 'admins' | 'promos' | 'models' | 'universities';
-const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'exam', 'inbox', 'support', 'admin', 'users', 'admins', 'promos', 'models', 'universities'];
+type Tab = 'dashboard' | 'solver' | 'history' | 'courses' | 'exam' | 'inbox' | 'support' | 'admin' | 'users' | 'passes' | 'admins' | 'promos' | 'models' | 'universities';
+const TABS: Tab[] = ['dashboard', 'solver', 'history', 'courses', 'exam', 'inbox', 'support', 'admin', 'users', 'passes', 'admins', 'promos', 'models', 'universities'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   return (TABS as string[]).includes(raw) ? (raw as Tab) : 'solver';
@@ -349,6 +351,8 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [askUnread, setAskUnread] = useState(0);
   // Unread Inbox threads, for the same reason: the badge should show before the page is opened.
   const [inboxUnread, setInboxUnread] = useState(0);
+  // Practice-pass requests waiting on an admin, for the same reason.
+  const [passPending, setPassPending] = useState(0);
   // A message that arrives while he is on another page: a banner from the top with a 10s bar.
   const [toast, setToast] = useState<{ id: number; title: string; body: string } | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -618,10 +622,30 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     // to the solver just because the profile query has not answered yet.
     if (!roleReady) return;
     const needsOwner = activeTab === 'admins' || activeTab === 'promos' || activeTab === 'models';
-    if ((activeTab === 'users' && !isAdmin) || (needsOwner && !isOwner) || (activeTab === 'admin' && !canProfessorKB)) {
+    if ((activeTab === 'users' && !isAdmin) || (needsOwner && !isOwner) || (activeTab === 'admin' && !canProfessorKB) || (activeTab === 'passes' && !isAdmin)) {
       setActiveTab('solver');
     }
   }, [activeTab, isAdmin, isOwner, canProfessorKB, roleReady]);
+
+  // A request for practice time is something an admin has to answer, so the nav says how many are
+  // waiting without the page being opened.
+  useEffect(() => {
+    if (!isAdmin || !isSupabaseConfigured || !supabase) {
+      setPassPending(0);
+      return;
+    }
+    let alive = true;
+    const tick = async () => {
+      const r = await supabase!.rpc('staff_practice_pass_pending');
+      if (alive && !r.error) setPassPending(Number(r.data || 0));
+    };
+    void tick();
+    const id = window.setInterval(() => void tick(), 120000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [isAdmin]);
 
   // Keep the address bar in step with the page, and follow the back/forward buttons.
   useEffect(() => {
@@ -1569,6 +1593,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'support', icon: LifeBuoy, labelEn: 'Help & Support', labelAr: 'المساعدة والدعم' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
               { id: 'users', icon: Users, labelEn: 'Users', labelAr: 'المستخدمون' },
+              { id: 'passes', icon: Timer, labelEn: 'Practice passes', labelAr: 'تصاريح التدريب' },
               { id: 'admins', icon: ShieldCheck, labelEn: 'Admins', labelAr: 'المشرفون' },
               { id: 'promos', icon: Ticket, labelEn: 'Promo Codes', labelAr: 'أكواد الخصم' },
               { id: 'universities', icon: Building2, labelEn: 'Universities', labelAr: 'الجامعات' },
@@ -1579,7 +1604,9 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   ? isOwner
                   : item.id === 'users'
                     ? isAdmin
-                    : item.id === 'universities'
+                    : item.id === 'passes'
+                      ? isAdmin
+                      : item.id === 'universities'
                       ? canProfessorKB
                       : (item.id !== 'admin') || canProfessorKB
               )
@@ -1602,6 +1629,11 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                     <span className="ml-auto flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_0_3px_rgba(244,63,94,0.18)]" />
                       <span className="sr-only">{lang === 'ar' ? 'رسائل غير مقروءة' : 'unread messages'}</span>
+                    </span>
+                  )}
+                  {item.id === 'passes' && passPending > 0 && (
+                    <span className="ml-auto min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                      {passPending > 9 ? '9+' : passPending}
                     </span>
                   )}
                   {item.id === 'courses' && askUnread > 0 && (
@@ -2895,6 +2927,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
         )}
 
         {activeTab === 'users' && isAdmin && <AdminUsers role={role} lang={lang} />}
+        {activeTab === 'passes' && isAdmin && <PracticePasses lang={lang} />}
         {activeTab === 'admins' && isOwner && <AdminAdmins />}
         {activeTab === 'promos' && isOwner && <PromoCodes />}
 

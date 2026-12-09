@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Loader2, CheckCircle2, XCircle, ArrowRight, GraduationCap } from 'lucide-react';
 import { supabase, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
+import PracticePassCard from './PracticePassCard';
 
 type Course = { id: string; code: string; name: string; universityId?: string | null };
 type Question = { n: number; question: string; options?: string[] };
@@ -72,6 +73,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   };
   const [notice, setNotice] = useState('');
   const [now, setNow] = useState(Date.now());
+  const [passLive, setPassLive] = useState(false);
   const submitting = useRef(false);
 
   useEffect(() => {
@@ -288,7 +290,17 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
     'w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
-    <div className="space-y-4 max-w-3xl">
+    // Two columns from a desktop up: the paper on the left, practice time on the right. On a phone
+    // the pass card comes first, because that is the thing a student may need to act on.
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
+      <aside className="min-w-0 lg:col-start-2 lg:row-start-1">
+        <PracticePassCard
+          lang={lang}
+          courses={courses.map((c) => ({ id: c.id, code: c.code, name: c.name }))}
+          onActiveChange={setPassLive}
+        />
+      </aside>
+      <div className="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
       <div className={card}>
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
@@ -302,6 +314,11 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
                 'أسئلة اختيار من متعدد من شيتات الدكتور، أو من أسئلة حلّيتها، أو من وصف بتكتبه. التصحيح فوري، والامتحان بيكلّف حل واحد لكل سؤال.',
               )}
             </p>
+            {passLive && (
+              <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-1">
+                {t('Your practice pass is running, so the papers you start now cost no solves.', 'تصريح التدريب شغال، فالامتحانات اللي تبدأها دلوقتي مش بتكلّف حلول.')}
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -425,10 +442,15 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
 
           <div className="flex flex-col gap-3 border-t border-slate-200 dark:border-slate-800 pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {t(
-                `${count} question${count === 1 ? '' : 's'} · about ${examMinutes} minutes · ${count} solve${count === 1 ? '' : 's'} from your balance`,
-                `${count} سؤال · حوالي ${examMinutes} دقيقة · ${count} حل من رصيدك`,
-              )}
+              {passLive
+                ? t(
+                    `${count} question${count === 1 ? '' : 's'} · about ${examMinutes} minutes · covered by your practice pass`,
+                    `${count} سؤال · حوالي ${examMinutes} دقيقة · مغطى بتصريح التدريب`,
+                  )
+                : t(
+                    `${count} question${count === 1 ? '' : 's'} · about ${examMinutes} minutes · ${count} solve${count === 1 ? '' : 's'} from your balance`,
+                    `${count} سؤال · حوالي ${examMinutes} دقيقة · ${count} حل من رصيدك`,
+                  )}
             </p>
             <button
               onClick={() => void start()}
@@ -586,11 +608,12 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
         </div>
       )}
 
-      {error && (
-        <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-800 dark:text-rose-200">
-          {error}
-        </div>
-      )}
+        {error && (
+          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-800 dark:text-rose-200">
+            {error}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
