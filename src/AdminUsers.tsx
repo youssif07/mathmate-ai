@@ -83,6 +83,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   const [rows, setRows] = useState<Row[]>([]);
   const [counts, setCounts] = useState<Counts | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  const [q, setQ] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -312,12 +313,16 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     return { text: ar ? `غير نشط من ${days} يوم` : `Inactive ${days} days`, tone: 'bad' };
   };
 
+  const needle = q.trim().toLowerCase();
   const shown = rows.filter((r) => {
-    if (filter === 'all') return true;
-    if (filter === 'student') return r.role === 'student';
-    if (filter === 'professor') return r.role === 'professor';
-    if (filter === 'admin') return r.role === 'admin';
-    return r.tier === 'university';
+    if (filter !== 'all') {
+      if (filter === 'student' && r.role !== 'student') return false;
+      if (filter === 'professor' && r.role !== 'professor') return false;
+      if (filter === 'admin' && r.role !== 'admin') return false;
+      if (filter === 'university' && r.tier !== 'university') return false;
+    }
+    if (!needle) return true;
+    return `${r.full_name || ''} ${r.email || ''}`.toLowerCase().includes(needle);
   });
 
   const card = (label: string, value: number | string) => (
@@ -422,6 +427,12 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
 
       {isAdmin && (
         <>
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={t('Search a user by name or email', 'ابحث عن مستخدم بالاسم أو الإيميل')}
+            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+          />
           <div className="flex flex-wrap gap-2">
             {(['all', 'student', 'university', 'professor', 'admin', 'guests'] as Filter[]).map((f) => (
               <button

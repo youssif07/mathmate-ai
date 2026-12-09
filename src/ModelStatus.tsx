@@ -100,6 +100,7 @@ export default function ModelStatus() {
   const [rows, setRows] = useState<ModelRow[]>([]);
   const [upstream, setUpstream] = useState<Upstream | null>(null);
   const [lanes, setLanes] = useState<LaneUsage[]>([]);
+  const [q, setQ] = useState('');
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -179,7 +180,10 @@ export default function ModelStatus() {
   // lane beside the ones that answer. It is driven by the lane table, not by a constant: if the row
   // is ever enabled again, its card and its budget come back with it.
   const routerRetired = !lanes.some((l) => l.lane_id === 'freellmapi' && l.enabled);
-  const shownRows = routerRetired ? rows.filter((r) => r.provider !== 'freellmapi') : rows;
+  const needle = q.trim().toLowerCase();
+  const shownRows = (routerRetired ? rows.filter((r) => r.provider !== 'freellmapi') : rows).filter(
+    (r) => !needle || `${r.provider} ${r.model}`.toLowerCase().includes(needle),
+  );
   const working = shownRows.filter((r) => r.status === 'ok').length;
   const failing = shownRows.filter((r) => r.status === 'fail').length;
   const tunnelDown = upstream
@@ -454,6 +458,13 @@ export default function ModelStatus() {
           {working} working, {failing} failing, {shownRows.length} listed
         </span>
       </div>
+
+      <input
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Search a model or lane"
+        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+      />
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
         <table className="w-full text-xs">

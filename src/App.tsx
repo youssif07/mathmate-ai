@@ -808,6 +808,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(rank >= 3);
   const [adminPasscodeInput, setAdminPasscodeInput] = useState<string>('');
   const [adminCourseId, setAdminCourseId] = useState<string>(courses[0]?.id || 'diff-eq');
+  const [courseQ, setCourseQ] = useState('');
   const [newCourseName, setNewCourseName] = useState<string>('');
   const [newCourseCode, setNewCourseCode] = useState<string>('');
   const [isUploadingDoc, setIsUploadingDoc] = useState<boolean>(false);
@@ -881,6 +882,12 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   // The selected university decides the list, for staff and students alike. There is no fallback
   // to every course: picking a university must never show another university's material.
   const coursesForView = uniScopedCourses;
+  const courseNeedle = courseQ.trim().toLowerCase();
+  const coursesShown = courseNeedle
+    ? coursesForView.filter((c) =>
+        `${c.code || ''} ${c.name || ''}`.toLowerCase().includes(courseNeedle),
+      )
+    : coursesForView;
   const uniScopeName = uniList.find((u) => u.id === uniScopeId)?.name || myUni?.name || '';
 
   const activeCourse =
@@ -2758,6 +2765,14 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       : 'Your university is not matched from your email yet'}
                 </p>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={courseQ}
+                  onChange={(e) => setCourseQ(e.target.value)}
+                  placeholder={lang === 'ar' ? 'ابحث عن مقرر' : 'Search a course'}
+                  className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+              </div>
               {staffViewer && uniList.length > 0 && (
                 <label className="flex items-center gap-2 text-xs">
                   <span className="text-slate-500">{lang === 'ar' ? 'اعرض مقررات' : 'Show courses for'}</span>
@@ -2774,7 +2789,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {!coursesForView.length && (
+              {!coursesShown.length && !courseNeedle && (
                 <div className="md:col-span-2 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-600 dark:text-slate-300">
                   {myUni
                     ? lang === 'ar'
@@ -2785,7 +2800,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                       : 'No courses shown yet. Pick your university above and send the request; they appear once it is approved.'}
                 </div>
               )}
-              {coursesForView.map((course) => {
+              {coursesShown.map((course) => {
                 const count = sheetCounts[course.id] ?? 0;
                 return (
                   <div

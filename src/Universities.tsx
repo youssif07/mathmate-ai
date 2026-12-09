@@ -26,6 +26,7 @@ export default function Universities({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
   const ar = lang === 'ar';
   const [rows, setRows] = useState<Uni[]>([]);
   const [filter, setFilter] = useState<Filter>('all');
+  const [q, setQ] = useState('');
   const [form, setForm] = useState({ ...emptyForm });
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -111,7 +112,13 @@ export default function Universities({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
     setBusy(false);
   };
 
-  const shown = rows.filter((r) => filter === 'all' || r.type === filter);
+  const needle = q.trim().toLowerCase();
+  const shown = rows.filter((r) => {
+    if (filter !== 'all' && r.type !== filter) return false;
+    if (!needle) return true;
+    const hay = `${r.name || ''} ${r.name_ar || ''}`.toLowerCase();
+    return hay.includes(needle);
+  });
   const counts = {
     all: rows.length,
     governmental: rows.filter((r) => r.type === 'governmental').length,
@@ -174,6 +181,13 @@ export default function Universities({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
           </button>
         ))}
       </div>
+
+      <input
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder={ar ? 'ابحث عن جامعة' : 'Search a university'}
+        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+      />
 
       {showForm && (
         <div ref={formRef} className="scroll-mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">

@@ -18,6 +18,7 @@ type Thread = {
   request_status: string | null;
   kind: string | null;
   subject: string | null;
+  ticket_no: number | null;
 };
 
 type Msg = {
@@ -95,6 +96,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   const isProf = role === 'professor';
   const [threads, setThreads] = useState<Thread[]>([]);
   const [openId, setOpenId] = useState<string>('');
+  const [tq, setTq] = useState('');
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [reply, setReply] = useState('');
   const [busy, setBusy] = useState(false);
@@ -408,6 +410,14 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   const professors = people.filter((p) => p.role === 'professor');
   // The open conversation, so the panel can show a support ticket's subject above the messages.
   const openRow = threads.find((t) => t.id === openId) || null;
+  const tneedle = tq.trim().toLowerCase();
+  const shownThreads = !tneedle
+    ? threads
+    : threads.filter(
+        (t) =>
+          (t.ticket_no != null && String(t.ticket_no).includes(tneedle)) ||
+          (t.subject || '').toLowerCase().includes(tneedle),
+      );
   const isSupport = openRow?.kind === 'support';
   // A blocked student can read the thread but cannot add to it; the same rule is enforced in the
   // database, so this line is the explanation rather than the only guard.
@@ -550,12 +560,18 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
         <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-          {!threads.length && (
+          <input
+            value={tq}
+            onChange={(e) => setTq(e.target.value)}
+            placeholder={ar ? 'ابحث برقم التذكرة' : 'Search a ticket number'}
+            className="w-full px-3 py-2 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs"
+          />
+          {!shownThreads.length && (
             <div className="p-5 text-sm text-slate-500">
               {ar ? 'لا توجد رسائل بعد.' : 'No messages yet.'}
             </div>
           )}
-          {threads.map((t) => (
+          {shownThreads.map((t) => (
             <button
               key={t.id}
               onClick={() => void openThread(t.id)}
@@ -569,6 +585,11 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                   {t.kind === 'support' && (
                     <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
                       {ar ? 'دعم' : 'SUPPORT'}
+                    </span>
+                  )}
+                  {t.kind === 'support' && t.ticket_no != null && (
+                    <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      #{t.ticket_no}
                     </span>
                   )}
                   <span className="truncate">{t.kind === 'support' && t.subject ? t.subject : label(t)}</span>
@@ -609,6 +630,11 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                     {ar ? 'تذكرة دعم' : 'SUPPORT TICKET'}
                   </div>
                   <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {openRow?.ticket_no != null && (
+                      <span className="me-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        #{openRow.ticket_no}
+                      </span>
+                    )}
                     {openRow?.subject || (ar ? 'بدون عنوان' : 'No subject')}
                   </div>
                   <div className="text-[11px] text-amber-900 dark:text-amber-200">

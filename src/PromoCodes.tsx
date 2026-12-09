@@ -29,6 +29,7 @@ const fmtWhen = (iso: string) => {
 
 export default function PromoCodes() {
   const [promos, setPromos] = useState<PromoRow[]>([]);
+  const [q, setQ] = useState('');
   const [form, setForm] = useState({ code: '', problems: '10', duration: '24', unit: 'hours', accounts: '1' });
   const [busy, setBusy] = useState(false);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
@@ -193,6 +194,12 @@ export default function PromoCodes() {
             Create code
           </button>
         </div>
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Search a code"
+          className="w-full mb-2 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+        />
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="text-slate-500">
@@ -207,7 +214,9 @@ export default function PromoCodes() {
               </tr>
             </thead>
             <tbody>
-              {promos.map((c) => (
+              {promos
+                .filter((c) => !q.trim() || (c.code || '').toLowerCase().includes(q.trim().toLowerCase()))
+                .map((c) => (
                 <tr key={c.code} className="border-t border-slate-100 dark:border-slate-800">
                   <td className="py-1.5 font-semibold text-slate-800 dark:text-slate-200">{c.code}</td>
                   <td className="py-1.5 text-right">{c.problems}</td>
