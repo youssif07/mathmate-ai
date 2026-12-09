@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import katex from 'katex';
-import { Inbox as InboxIcon, Send, RefreshCw, Users, Megaphone } from 'lucide-react';
+import { Inbox as InboxIcon, Send, RefreshCw, Users, Megaphone, CheckCheck } from 'lucide-react';
 import { supabase } from './lib/supabase';
 
 type Thread = {
@@ -217,6 +217,21 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
     setMsgs([]);
     setNote(ar ? 'تم حذف التذكرة.' : 'Ticket deleted.');
     await loadThreads();
+  };
+
+  const markAllRead = async () => {
+    setBusy(true);
+    setErr('');
+    const { error } = await db.rpc('inbox_mark_all_read');
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    setNote(ar ? 'اتعلم عليهم كلهم كمقروء.' : 'All marked as read.');
+    window.dispatchEvent(new Event('mathmate:inbox-read'));
+    await loadThreads();
+    if (openIdRef.current) await openThread(openIdRef.current);
   };
 
   const openThread = useCallback(async (id: string) => {
@@ -461,6 +476,14 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
           <span className={`text-[10px] font-semibold ${live ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
             {live ? (ar ? 'مباشر' : 'Live') : ar ? 'جارٍ الاتصال' : 'Connecting'}
           </span>
+          <button
+            onClick={() => void markAllRead()}
+            disabled={busy}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-60"
+          >
+            <CheckCheck className="w-3.5 h-3.5" />
+            {ar ? 'تعليم الكل كمقروء' : 'Mark all as read'}
+          </button>
           <button
             onClick={() => void loadThreads()}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"

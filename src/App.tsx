@@ -553,6 +553,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     };
     void tick();
     const id = window.setInterval(() => void tick(), 120000);
+    // Marking everything read in the Inbox clears the badge here at once, without waiting for the interval.
+    const onInboxRead = () => void tick();
+    window.addEventListener('mathmate:inbox-read', onInboxRead);
     // A new inbox message updates the badge straight away instead of waiting for the interval.
     const announce = async () => {
       // Whoever wrote it, the reader sees who it is from and the first line of the message.
