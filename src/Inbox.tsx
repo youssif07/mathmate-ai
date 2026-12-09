@@ -63,6 +63,7 @@ const when = (iso: string, ar: boolean) => {
   if (hours < 24) return ar ? `قبل ${hours} س` : `${hours}h ago`;
   return d.toLocaleDateString(ar ? 'ar-EG' : 'en-GB', { day: 'numeric', month: 'short' });
 };
+type MailRow = { id: string; status: string; error: string | null; sent_at: string | null; to_email: string | null; created_at: string };
 
 // NULL means not blocked and "infinity" means until it is lifted, matching what the database stores.
 const activeBlock = (v: string | null | undefined) =>
@@ -98,6 +99,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
   const [openId, setOpenId] = useState<string>('');
   const [tq, setTq] = useState('');
   const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [mail, setMail] = useState<MailRow[]>([]);
   const [reply, setReply] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
@@ -228,6 +230,13 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
       return;
     }
     setMsgs((data || []) as Msg[]);
+    const { data: mails } = await db
+      .from('outbox_email')
+      .select('id,status,error,sent_at,to_email,created_at')
+      .eq('thread_id', id)
+      .order('created_at', { ascending: false })
+      .limit(5);
+    setMail((mails || []) as MailRow[]);
     await loadThreads();
   }, [ar, loadThreads]);
 
@@ -287,6 +296,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
       return;
     }
     setReply('');
+    setNote(ar ? 'تم الإرسال. الإيميل للطالب في الطريق.' : 'Sent in the app. The email to the student is on its way.');
     await openThread(openId);
   };
 
@@ -392,7 +402,7 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
       return;
     }
     setCompose('');
-    setNote(ar ? 'تم الإرسال.' : 'Sent.');
+    setNote(ar ? 'تم الإرسال. الإيميل للطالب في الطريق.' : 'Sent in the app. The email to the student is on its way.');
     await loadThreads();
   };
 
@@ -765,6 +775,40 @@ export default function Inbox({ role, lang }: { role: string; lang: 'en' | 'ar' 
                 </div>
               )}
               <div className="space-y-3 flex-1 max-h-[420px] overflow-y-auto pe-1">
+                {mail.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] space-y-1">
+                    {mail.map((x) => (
+                      <div key={x.id} className="flex items-start gap-1.5">
+                        <span
+                          className={
+                            x.status === 'sent'
+                              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                              : x.status === 'failed'
+                                ? 'text-red-600 dark:text-red-400 font-semibold'
+                                : 'text-amber-600 dark:text-amber-400 font-semibold'
+                          }
+                        >
+                          {x.status === 'sent'
+                            ? ar
+                              ? 'الإيميل اتبعت'
+                              : 'Email sent'
+                            : x.status === 'failed'
+                              ? ar
+                                ? 'الإيميل مابعتش'
+                                : 'Email not sent'
+                              : ar
+                                ? 'الإيميل في الانتظار'
+                                : 'Email queued'}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {x.status === 'sent' && x.sent_at ? when(x.sent_at, ar) : ''}
+                          {x.status === 'failed' && x.error ? x.error : ''}
+                          {x.status === 'pending' ? (ar ? 'هيتبعت في خلال دقايق.' : 'It goes out within a few minutes.') : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {msgs.map((m) => (
                   <div key={m.msg_id} className="text-sm">
                     <div className="flex items-center gap-2 text-[10px] text-slate-400 mb-1">
