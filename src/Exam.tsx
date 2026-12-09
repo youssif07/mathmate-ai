@@ -1,12 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Loader2, CheckCircle2, XCircle, ArrowRight, GraduationCap } from 'lucide-react';
+import { Clock, Loader2, CheckCircle2, XCircle, ArrowRight, GraduationCap, ChevronDown, ChevronUp } from 'lucide-react';
+import { MathText } from './lib/mathText';
 import { supabase, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import PracticePassCard from './PracticePassCard';
 
 type Course = { id: string; code: string; name: string; universityId?: string | null };
 type Question = { n: number; question: string; options?: string[] };
 type Paper = { attemptId: string; courseId: string; expiresAt: string; questions: Question[]; cost?: number; balance?: number; resumed?: boolean };
-type Result = { n: number; correct: boolean; feedback: string; topic: string; topicAr?: string };
+type Step = { text: string; math?: string };
+type Solution = { intro?: string; steps?: Step[]; closing?: string; closingMath?: string };
+// After submission the server also returns what was picked, the option that was marked, and the
+// worked solution that produced it. Before submission the paper carries none of this.
+type Result = {
+  n: number;
+  correct: boolean;
+  feedback: string;
+  topic: string;
+  topicAr?: string;
+  picked?: number;
+  correctIndex?: number;
+  correctOption?: string;
+  solution?: Solution | null;
+  solutionSource?: string;
+};
 type Grade = { score: number; total: number; results: Result[] };
 
 type Source = 'courses' | 'history' | 'custom';
@@ -59,6 +75,8 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const [paper, setPaper] = useState<Paper | null>(null);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [grade, setGrade] = useState<Grade | null>(null);
+  // One reveal per question, closed until the student taps it, and closed again on a new paper.
+  const [revealed, setRevealed] = useState<Record<number, boolean>>({});
   const [phase, setPhase] = useState<'pick' | 'writing' | 'taking' | 'grading' | 'done'>('pick');
   const [error, setError] = useState('');
   // The server answers in English. These are the sentences a student can actually hit, said in Arabic.
@@ -576,30 +594,108 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
               )}
             </p>
           </div>
-          {grade.results.map((r) => (
-            <div key={r.n} className={card}>
-              <div className="flex items-center gap-2 mb-1">
-                {r.correct ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <XCircle className="w-4 h-4 text-rose-600" />
+          {grade.results.map((r) => {
+            const letters = ar ? ['أ', 'ب', 'ج', 'د'] : ['A', 'B', 'C', 'D'];
+            const q = paper?.questions.find((x) => x.n === r.n);
+            const opts = q?.options || [];
+            const picked = typeof r.picked === 'number' ? r.picked : -1;
+            const marked = typeof r.correctIndex === 'number' ? r.correctIndex : -1;
+            const steps = Array.isArray(r.solution?.steps) ? r.solution!.steps! : [];
+            const open = Boolean(revealed[r.n]);
+            return (
+              <div key={r.n} className={card}>
+                <div className="flex items-center gap-2 mb-1 flex-wrap">
+                  {r.correct ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-rose-600" />
+                  )}
+                  <span className="text-sm font-semibold">
+                    {t('Question', 'سؤال')} {r.n}
+                  </span>
+                  <span className="text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-300">
+                    {ar && r.topicAr ? r.topicAr : r.topic}
+                  </span>
+                </div>
+                <p className="text-sm text-slate-700 dark:text-slate-200">{r.feedback}</p>
+                <button
+                  type="button"
+                  onClick={() => setRevealed((prev) => ({ ...prev, [r.n]: !prev[r.n] }))}
+                  aria-expanded={open}
+                  aria-controls={'review-' + r.n}
+                  className="mt-3 w-full min-h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/40 px-4 py-3 text-sm font-semibold text-indigo-700 dark:text-indigo-300"
+                >
+                  {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  {open
+                    ? t('Hide the answer and why', 'اقفل الإجابة والشرح')
+                    : t('Show the answer and why', 'اعرض الإجابة والشرح')}
+                </button>
+                {open && (
+                  <div id={'review-' + r.n} className="mt-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-3 space-y-2">
+                    <p className="text-sm text-slate-700 dark:text-slate-200">
+                      <span className="font-semibold">{t('Your answer', 'إجابتك')}: </span>
+                      {picked >= 0 && picked <= 3
+                        ? `(${letters[picked]}) ${opts[picked] ?? ''}`
+                        : t('left blank', 'سايبها فاضية')}
+                    </p>
+                    <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+                      {t('Correct answer', 'الإجابة الصح')}:{' '}
+                      {marked >= 0 ? `(${letters[marked]}) ` : ''}
+                      {r.correctOption || opts[marked] || ''}
+                    </p>
+                    {steps.length > 0 ? (
+                      <div className="pt-1 space-y-2 text-sm text-slate-700 dark:text-slate-200">
+                        {r.solution?.intro && (
+                          <p>
+                            <MathText text={r.solution.intro} />
+                          </p>
+                        )}
+                        <ol className="list-decimal ps-5 space-y-2">
+                          {steps.map((step, i) => (
+                            <li key={i}>
+                              <MathText text={step.text} />
+                              {step.math ? (
+                                <div className="mt-1">
+                                  <MathText text={step.math} />
+                                </div>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ol>
+                        {r.solution?.closing && (
+                          <p className="font-semibold">
+                            <MathText text={r.solution.closing} />
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {t(
+                          'No worked solution is stored for this question.',
+                          'مفيش حل مكتوب للسؤال ده.',
+                        )}
+                      </p>
+                    )}
+                    {r.solutionSource === 'submitted' && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {t(
+                          'This paper was written before solutions were saved with it, so these steps were written once when you submitted.',
+                          'الامتحان ده اتكتب قبل ما نحفظ الحلول معاه، فالخطوات دي اتكتبت مرة واحدة وقت التسليم.',
+                        )}
+                      </p>
+                    )}
+                  </div>
                 )}
-                <span className="text-sm font-semibold">
-                  {t('Question', 'سؤال')} {r.n}
-                </span>
-                <span className="text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-300">
-                  {ar && r.topicAr ? r.topicAr : r.topic}
-                </span>
               </div>
-              <p className="text-sm text-slate-700 dark:text-slate-200">{r.feedback}</p>
-            </div>
-          ))}
+            );
+          })}
           <button
             onClick={() => {
               setPhase('pick');
               setPaper(null);
               setGrade(null);
               setAnswers({});
+              setRevealed({});
             }}
             className="w-full rounded-xl border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold"
           >

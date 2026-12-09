@@ -2183,7 +2183,7 @@ Return ONLY valid JSON:
             : material;
           const sample = Array.from({ length: Math.min(n, 2) }, (_, i) => {
             const k = i + 1;
-            return `Q${k}: the question\nO1: first option\nO2: second option\nO3: third option\nO4: fourth option\nC${k}: the number of the correct option, 1 to 4\nT${k}: the topic in English, 1 to 4 words\nTA${k}: the same topic in Egyptian colloquial Arabic, 1 to 4 words`;
+            return `Q${k}: the question\nO1: first option\nO2: second option\nO3: third option\nO4: fourth option\nC${k}: the number of the correct option, 1 to 4\nT${k}: the topic in English, 1 to 4 words\nTA${k}: the same topic in Egyptian colloquial Arabic, 1 to 4 words\nW${k}: the first line of the worked solution\nW${k}: the next line, and the last W line states the final answer`;
           }).join('\n\n');
           const intro =
             source === 'courses'
@@ -2215,6 +2215,7 @@ Rules:
 - Write mathematics in plain notation, the way the sheets write it: no LaTeX commands, no dollar signs, no backslashes.
 - Never use "all of the above", "none of the above" or "both A and B".
 - Give each question a topic of 1 to 4 words in English, reusing the same wording when two questions are on the same topic.
+- Follow every question with its worked solution as W lines: one short step per line, in the order it would be written on paper, starting from the question and ending on the marked option. Plain notation, no LaTeX. The last W line must state the final answer.
 
 Return ONLY this plain-text format, one block per question, numbered 1 to ${n}, and nothing else:
 
@@ -2242,6 +2243,17 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
             const tm = seg.match(/(?:^|\n)\s*T\s*\d+\s*:\s*([^\n]*)/);
             const tam = seg.match(/(?:^|\n)\s*TA\s*\d+\s*:\s*([^\n]*)/);
             const correct = Number(cm?.[1] || 0);
+            // The worked solution travels with the question so the review can reveal the reasoning
+            // behind the marked option instead of inventing one later. The paper sent to the browser
+            // never carries it: only the attempt row does.
+            const stepLines: string[] = [];
+            for (const wm of seg.matchAll(/(?:^|\n)\s*W\s*\d+\s*:\s*([^\n]*)/g)) {
+              const line = String(wm[1] || '').trim().slice(0, 400);
+              if (line) stepLines.push(line);
+            }
+            const solution = stepLines.length
+              ? { intro: '', steps: stepLines.slice(0, 14).map((text) => ({ text, math: '' })), closing: '', closingMath: '' }
+              : null;
             if (!question) continue;
             if (opts.some((o) => !o)) continue;
             if (new Set(opts.map((o) => o.toLowerCase())).size < 4) continue;
@@ -2253,6 +2265,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
               correct: correct - 1,
               topic: String(tm?.[1] || 'General').trim().slice(0, 60) || 'General',
               topicAr: String(tam?.[1] || '').trim().slice(0, 60),
+              solution,
             });
             if (out.length >= limit) break;
           }
@@ -2274,6 +2287,15 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
                 correct: Number.isFinite(correct) ? correct : -1,
                 topic: String(q?.topic || 'General').slice(0, 60),
                 topicAr: String(q?.topicAr || '').slice(0, 60),
+                solution: (() => {
+                  const raw = Array.isArray(q?.solution?.steps) ? q.solution.steps : Array.isArray(q?.steps) ? q.steps : [];
+                  const lines = raw
+                    .map((st: any) => String(typeof st === 'string' ? st : st?.text || '').trim().slice(0, 400))
+                    .filter(Boolean);
+                  return lines.length
+                    ? { intro: '', steps: lines.slice(0, 14).map((text: string) => ({ text, math: '' })), closing: '', closingMath: '' }
+                    : null;
+                })(),
               };
             })
             .filter((q: any) => q.question && q.options.length === 4 && q.options.every(Boolean) && q.correct >= 0 && q.correct <= 3)
@@ -2479,6 +2501,53 @@ Return ONLY valid JSON matching this schema:
           const c = Number(got?.choice);
           return Number.isFinite(c) ? c : -1;
         };
+        // A paper written before solutions were stored has none to reveal. They are written once,
+        // here at submission, from the question and the option that was marked correct, and saved on
+        // the attempt so the page never pays for them again. A failure here never blocks the grade.
+        const generated = new Map<number, any>();
+        const missing = qs.filter((q: any) => !(Array.isArray(q?.solution?.steps) && q.solution.steps.length));
+        if (missing.length) {
+          try {
+            const ask = `You are writing the worked solution for questions on a mathematics exam that has already been marked. For each question, show how the marked option is reached: the method, the algebra, and the final answer.
+
+${missing
+  .map(
+    (q: any) =>
+      `Question ${q.n}: ${q.question}\n${(q.options || [])
+        .map((o: string, k: number) => `${k + 1}) ${o}`)
+        .join('\n')}\nMarked correct: option ${Number(q.correct) + 1}, "${String(q.options?.[Number(q.correct)] ?? '')}"`,
+  )
+  .join('\n\n')}
+
+Rules:
+- Do not solve to a different option: the marked option is the answer, and the steps must land on it.
+- One short step per line, in order, plain notation, no LaTeX, no dollar signs.
+- Return ONLY lines of the form S<question number>: <step>, and nothing else.`;
+            const out = await runChain(ask, [{ text: ask }], false, '', false, { budgetMs: 45000 });
+            const said = String(out?.text || '');
+            const byNumber = new Map<number, string[]>();
+            for (const m of said.matchAll(/(?:^|\n)\s*S\s*(\d+)\s*:\s*([^\n]*)/g)) {
+              const n = Number(m[1]);
+              const line = String(m[2] || '').trim().slice(0, 400);
+              if (!Number.isFinite(n) || !line) continue;
+              const cur = byNumber.get(n) || [];
+              if (cur.length < 14) cur.push(line);
+              byNumber.set(n, cur);
+            }
+            const sols: Record<string, any> = {};
+            for (const [n, lines] of byNumber) {
+              if (!lines.length) continue;
+              const sol = { intro: '', steps: lines.map((text) => ({ text, math: '' })), closing: '', closingMath: '' };
+              sols[String(n)] = sol;
+              generated.set(n, sol);
+            }
+            if (Object.keys(sols).length) {
+              await rpcAs('exam_store_solutions', { p_id: attemptId, p_user: examUser.id, p_solutions: sols }, true);
+            }
+          } catch (_e) {
+            // fail open: the review still shows the correct option, just without the steps
+          }
+        }
         const results = qs.map((q: any) => {
           const right = Number(q.correct);
           const ok = choiceFor(Number(q.n)) === right;
@@ -2490,12 +2559,21 @@ Return ONLY valid JSON matching this schema:
             : examLang === 'ar'
               ? `الإجابة الصح هي (${letters[right]}) ${shown}.`
               : `The correct answer is (${letters[right]}) ${shown}.`;
+          const stored = Array.isArray(q?.solution?.steps) && q.solution.steps.length ? q.solution : null;
           return {
             n: Number(q.n),
             correct: ok,
             feedback: feedback.slice(0, 400),
             topic: String(q.topic || 'General').slice(0, 60),
             topicAr: String(q.topicAr || '').slice(0, 60),
+            // The review reads these after submission: what was picked, the option that was marked,
+            // and the reasoning that produced it. A paper that had none stored gets the one written
+            // at submission, flagged so the page can say where it came from.
+            picked: choiceFor(Number(q.n)),
+            correctIndex: right,
+            correctOption: String(q.options?.[right] ?? '').slice(0, 300),
+            solution: stored || generated.get(Number(q.n)) || null,
+            solutionSource: stored ? 'paper' : generated.has(Number(q.n)) ? 'submitted' : '',
           };
         });
         const score = results.filter((r) => r.correct).length;
