@@ -138,6 +138,17 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     void load();
   }, [load]);
 
+  // The counts on this page are watched, so the table refreshes itself every 30 seconds. It replaces
+  // only the numbers: the filter, the search box, an open row and anything typed into a field live in
+  // their own state, so a refresh never clears them. A write in flight pauses the timer.
+  useEffect(() => {
+    if (busy) return;
+    const every = setInterval(() => {
+      void load();
+    }, 30000);
+    return () => clearInterval(every);
+  }, [load, busy]);
+
   const grantAccess = async () => {
     if (!supabase || !detailFor || !grantUni) return;
     setBusy('grant');
