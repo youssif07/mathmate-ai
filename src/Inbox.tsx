@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import katex from 'katex';
-import { Inbox as InboxIcon, Send, RefreshCw, Users, Megaphone, CheckCheck } from 'lucide-react';
+import { Inbox as InboxIcon, Send, RefreshCw, Users, Megaphone, CheckCheck, Trash2 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 
 type Thread = {
@@ -232,6 +232,54 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
     window.dispatchEvent(new Event('mathmate:inbox-read'));
     await loadThreads();
     if (openIdRef.current) await openThread(openIdRef.current);
+  };
+
+  const deleteThread = async (t: Thread) => {
+    const q = ar
+      ? 'تحذف المحادثة دي من الـInbox بتاعك؟ النسخة اللي عند الطرف التاني بتفضل زي ما هي.'
+      : 'Delete this conversation from your Inbox? The other person keeps their copy.';
+    if (!window.confirm(q)) return;
+    setBusy(true);
+    setErr('');
+    const { error } = await db.rpc('inbox_delete_thread', { p_thread: t.id });
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    if (openIdRef.current === t.id) {
+      openIdRef.current = '';
+      setOpenId('');
+      setMsgs([]);
+      setMail([]);
+    }
+    setNote(ar ? 'اتحذفت من الـInbox بتاعك.' : 'Deleted from your Inbox.');
+    window.dispatchEvent(new Event('mathmate:inbox-read'));
+    await loadThreads();
+  };
+
+  const deleteAll = async () => {
+    const n = shownThreads.length;
+    if (!n) return;
+    const q = ar
+      ? `هتحذف ${n} محادثة من الـInbox بتاعك. النسخ اللي عند الطرف التاني بتفضل زي ما هي.`
+      : `Delete all ${n} conversations from your Inbox? The other person keeps their copy.`;
+    if (!window.confirm(q)) return;
+    setBusy(true);
+    setErr('');
+    const { error } = await db.rpc('inbox_delete_all_threads');
+    setBusy(false);
+    if (error) {
+      setErr(friendly(error.message, ar));
+      return;
+    }
+    openIdRef.current = '';
+    setOpenId('');
+    setMsgs([]);
+    setMail([]);
+    setNote(ar ? 'اتحذفوا من الـInbox بتاعك.' : 'Cleared from your Inbox.');
+    window.dispatchEvent(new Event('mathmate:inbox-read'));
+    await loadThreads();
   };
 
   const openThread = useCallback(async (id: string) => {
@@ -477,6 +525,14 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
             {live ? (ar ? 'مباشر' : 'Live') : ar ? 'جارٍ الاتصال' : 'Connecting'}
           </span>
           <button
+            onClick={() => void deleteAll()}
+            disabled={busy || !shownThreads.length}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-300 text-rose-600 text-xs font-semibold disabled:opacity-60 dark:border-rose-900 dark:text-rose-400"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {ar ? 'حذف الكل' : 'Delete all'}
+          </button>
+          <button
             onClick={() => void markAllRead()}
             disabled={busy}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-60"
@@ -614,10 +670,10 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
             </div>
           )}
           {shownThreads.map((t) => (
-            <button
+            <div
               key={t.id}
               onClick={() => void openThread(t.id)}
-              className={`w-full text-start px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+              className={`w-full text-start px-4 py-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
                 openId === t.id ? 'bg-indigo-50/70 dark:bg-indigo-950/40' : ''
               }`}
             >
@@ -647,13 +703,24 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
                     </span>
                   )}
                   <span className="text-[10px] text-slate-400">{when(t.updated_at, ar)}</span>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void deleteThread(t);
+                    }}
+                    disabled={busy}
+                    title={ar ? 'حذف من الـInbox' : 'Delete from your Inbox'}
+                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 truncate mt-0.5">
                 {t.kind === 'support' && staff ? `${label(t)} · ` : ''}
                 {t.last_body || t.last_attachment || (ar ? 'مرفق' : 'attachment')}
               </div>
-            </button>
+            </div>
           ))}
         </div>
 
