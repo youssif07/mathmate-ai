@@ -259,7 +259,7 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
   };
 
   const deleteAll = async () => {
-    const n = shownThreads.length;
+    const n = threads.length;
     if (!n) return;
     const q = ar
       ? `هتحذف ${n} محادثة من الـInbox بتاعك. النسخ اللي عند الطرف التاني بتفضل زي ما هي.`
