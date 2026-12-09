@@ -263,7 +263,7 @@ export default function Inbox({ role, lang, initialThread }: { role: string; lan
     if (!n) return;
     const q = ar
       ? `هتحذف ${n} محادثة من الـInbox بتاعك. النسخ اللي عند الطرف التاني بتفضل زي ما هي.`
-      : `Delete all ${n} conversations from your Inbox? The other person keeps their copy.`;
+      : `Delete all ${n} conversation${n === 1 ? '' : 's'} from your Inbox? The other person keeps their copy.`;
     if (!window.confirm(q)) return;
     setBusy(true);
     setErr('');
