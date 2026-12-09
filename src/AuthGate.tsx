@@ -13,6 +13,29 @@ const PW_RULE =
 const pwOk = (v: string) =>
   v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9]/.test(v) && /[^A-Za-z0-9]/.test(v);
 
+// A person who cannot get in has no way to reach the support page behind the sign-in screen, so the
+// two entry screens carry their own way out. It is a plain email link: no account needed, and it
+// lands in the inbox the site already sends student mail from.
+const SUPPORT_EMAIL = 'youssif20077@gmail.com';
+// Confirmation mail lands in spam often enough that saying so saves a dead end.
+const SPAM_HINT = ' If it is not there in a minute, check your spam or junk folder.';
+const helpMailto = (mode: 'login' | 'signup', typedEmail: string) => {
+  const subject = mode === 'login' ? 'MathMate: I cannot sign in' : 'MathMate: I cannot sign up';
+  // Context only: which screen, what was typed, the browser and the time. Never the password.
+  const lines = [
+    `I cannot get into MathMate while ${mode === 'login' ? 'signing in' : 'signing up'}.`,
+    '',
+    `The email I use: ${typedEmail.trim()}`,
+    'What happens when I try: ',
+    `Page: ${window.location.origin}${window.location.pathname}`,
+    `Browser: ${navigator.userAgent}`,
+    `When: ${new Date().toISOString()}`,
+    '',
+    'Please create or fix my account so I can get in.',
+  ];
+  return `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(lines.join('\n'))}`;
+};
+
 // A recovery link arrives as #access_token=...&type=recovery; an expired or reused one arrives as
 // #error=...&error_code=otp_expired. Both are read once, before the client clears the hash.
 const CAME_FROM_RECOVERY_LINK = /type=recovery/.test(INITIAL_HASH);
@@ -150,14 +173,15 @@ export default function AuthGate({ children }: AuthGateProps) {
         return;
       }
       if (/email not confirmed|not confirmed/i.test(raw)) {
-        setError('Confirm your email first: open the confirmation link we sent you, then sign in.');
+        setError('Confirm your email first: open the confirmation link we sent you, then sign in.' + SPAM_HINT);
         return;
       }
       setError('Could not send the reset email right now. Try again in a moment.');
       return;
     }
     setNotice(
-      'If that address has an account here, a reset link is on its way. It works once, and it expires in an hour.',
+      'If that address has an account here, a reset link is on its way. It works once, and it expires in an hour.' +
+        SPAM_HINT,
     );
   };
 
@@ -236,7 +260,7 @@ export default function AuthGate({ children }: AuthGateProps) {
           await supabase.rpc('set_my_name', { p_name: cleanName });
         }
         if (!data.session) {
-          setNotice('Account created. Check your email to confirm, then sign in.');
+          setNotice('Account created. Check your email to confirm, then sign in.' + SPAM_HINT);
           setMode('login');
         }
       } else {
@@ -249,7 +273,7 @@ export default function AuthGate({ children }: AuthGateProps) {
         /invalid login credentials/i.test(raw)
           ? 'That email and password do not match an account.'
           : /email not confirmed|not confirmed/i.test(raw)
-          ? 'Confirm your email first: open the link we sent you, then sign in.'
+          ? 'Confirm your email first: open the link we sent you, then sign in.' + SPAM_HINT
           : /already registered|already exists/i.test(raw)
           ? 'That email already has an account. Sign in instead.'
           : /password/i.test(raw)
@@ -569,6 +593,22 @@ export default function AuthGate({ children }: AuthGateProps) {
         >
           Forgot password?
         </button>
+
+        <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-3">
+          <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            {mode === 'login' ? 'Cannot sign in?' : 'Cannot sign up?'} Help and Support
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Email Youssif and he will make the account for you by hand until the problem is sorted. You do not
+            need to be signed in to use this.
+          </p>
+          <a
+            href={helpMailto(mode, email)}
+            className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+          >
+            <Mail className="w-3.5 h-3.5" /> Email about the problem
+          </a>
+        </div>
 
         <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
           <button

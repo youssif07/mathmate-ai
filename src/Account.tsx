@@ -112,7 +112,8 @@ export default function Account({ email, name, onNameSaved }: Props) {
         target +
         '. Your address stays ' +
         liveEmail +
-        ' until you open the link in that inbox, so nothing changes if you change your mind.',
+        ' until you open the link in that inbox, so nothing changes if you change your mind.' +
+        ' If it is not there in a minute, check your spam or junk folder.',
     );
   };
 
@@ -236,7 +237,8 @@ export default function Account({ email, name, onNameSaved }: Props) {
         {pendingEmail && (
           <p className="text-[12px] text-amber-600 mt-2">
             Waiting for confirmation: <span className="font-semibold">{pendingEmail}</span>. Open the link we sent
-            there to finish the change. Until then you keep signing in with {liveEmail}.
+            there to finish the change. Until then you keep signing in with {liveEmail}. If it is not there in a
+            minute, check your spam or junk folder.
           </p>
         )}
         {!confirmedAt && (
