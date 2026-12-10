@@ -100,6 +100,23 @@
         </div>
       </noscript>
     </div>
+    <script>
+      // A boot shell that never gets replaced means the bundle did not load: a cached page naming a
+      // script this deploy no longer publishes, a dropped connection mid-download, or a service worker
+      // serving an older shell. Left alone that is a permanent "Loading...", so after twelve seconds
+      // the shell offers the one thing the student can do about it.
+      (function () {
+        setTimeout(function () {
+          var boot = document.querySelector('.mm-boot');
+          var text = boot && boot.querySelector('.mm-boot-text');
+          if (!boot || !text) return; // the app mounted: the shell is gone and there is nothing to fix
+          text.innerHTML =
+            'Still loading. <button type="button" id="mm-reload" style="margin-left:6px;padding:4px 10px;border-radius:8px;border:1px solid currentColor;background:transparent;color:inherit;font:inherit;cursor:pointer">Reload</button>';
+          var b = document.getElementById('mm-reload');
+          if (b) b.addEventListener('click', function () { location.reload(); });
+        }, 12000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
