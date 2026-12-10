@@ -101,6 +101,40 @@
       </noscript>
     </div>
     <script>
+      // The bundle failing to load must not leave a permanent loading screen. Two things can do it:
+      // the page still names a script this deploy no longer publishes (a cached copy of an older
+      // index.html, from the browser or from a CDN edge), or the download drops. Either way the fix
+      // is the same: ask for the page again on a URL nothing can have cached, which forces a fresh
+      // index.html and therefore the script that exists now. Once per page session, so a genuinely
+      // broken deploy cannot become a reload loop.
+      (function () {
+        var KEY = 'mm_boot_retry';
+        function alreadyTried() {
+          try { return sessionStorage.getItem(KEY) === '1'; } catch (e) { return true; }
+        }
+        function shellIsStillThere() { return !!document.querySelector('.mm-boot'); }
+        function retryOnce() {
+          if (alreadyTried() || !shellIsStillThere()) return;
+          try { sessionStorage.setItem(KEY, '1'); } catch (e) {}
+          try {
+            var u = new URL(location.href);
+            u.searchParams.set('r', String(Date.now()));
+            location.replace(u.toString());
+          } catch (e) {
+            location.reload();
+          }
+        }
+        // A script this page names and the server does not have answers 404 and fires this.
+        window.addEventListener('error', function (e) {
+          var t = e && e.target;
+          if (t && t.tagName === 'SCRIPT') retryOnce();
+        }, true);
+        // A module that never even got requested leaves no error behind; eight seconds with the
+        // shell still on screen is enough to try the fresh load once.
+        setTimeout(retryOnce, 8000);
+      })();
+    </script>
+    <script>
       // A boot shell that never gets replaced means the bundle did not load: a cached page naming a
       // script this deploy no longer publishes, a dropped connection mid-download, or a service worker
       // serving an older shell. Left alone that is a permanent "Loading...", so after twelve seconds

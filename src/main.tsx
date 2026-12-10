@@ -48,6 +48,14 @@ window.addEventListener('vite:preloadError', (event) => {
   }
 });
 
+// The app is running, so the boot shell's one automatic retry is spent: clear it so a later visit
+// in this tab may use it again.
+try {
+  sessionStorage.removeItem('mm_boot_retry');
+} catch (_e) {
+  // storage blocked: the retry simply stays spent for this tab
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     {/* The maintenance lock sits outside both entry points, so a shared link is closed by the same
