@@ -3,9 +3,10 @@ import { Clock, Loader2, CheckCircle2, XCircle, ArrowRight, GraduationCap, Chevr
 import { MathText } from './lib/mathText';
 import { supabase, invokeSolve, SESSION_EXPIRED_MESSAGE } from './lib/supabase';
 import PracticePassCard from './PracticePassCard';
+import { FigureBox } from './lib/FigureBox';
 
 type Course = { id: string; code: string; name: string; universityId?: string | null };
-type Question = { n: number; question: string; options?: string[] };
+type Question = { n: number; question: string; options?: string[]; figure?: string | null };
 type Paper = { attemptId: string; courseId: string; expiresAt: string; questions: Question[]; cost?: number; balance?: number; resumed?: boolean };
 type Step = { text: string; math?: string };
 type Solution = { intro?: string; steps?: Step[]; closing?: string; closingMath?: string };
@@ -27,6 +28,7 @@ type Grade = { score: number; total: number; results: Result[] };
 
 type Source = 'courses' | 'history' | 'custom';
 type Level = 'easy' | 'medium' | 'hard' | 'mixed';
+
 
 const LEVELS: { key: Level; en: string; ar: string }[] = [
   { key: 'easy', en: 'Easy', ar: 'سهل' },
@@ -632,6 +634,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
                 {t('Question', 'سؤال')} {q.n}
               </p>
               <p className="text-sm whitespace-pre-wrap mb-3 text-slate-700 dark:text-slate-200">{q.question}</p>
+              <FigureBox path={q.figure} ar={ar} />
               {Array.isArray(q.options) && q.options.length > 0 ? (
                 <div className="space-y-2">
                   {q.options.map((opt, i) => {
@@ -777,6 +780,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
                   </span>
                 </div>
                 <p className="text-sm text-slate-700 dark:text-slate-200">{r.feedback}</p>
+                <FigureBox path={q?.figure} ar={ar} />
                 <button
                   type="button"
                   onClick={() => setRevealed((prev) => ({ ...prev, [r.n]: !prev[r.n] }))}

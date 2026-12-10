@@ -2123,6 +2123,7 @@ Rules:
           return {
             n: Number(q.n),
             question: String(q.question || '').slice(0, 1200),
+            figure: q.figure ? String(q.figure) : null,
             options: Array.isArray(q.options) ? q.options : [],
             topic: String(q.topic || 'General').slice(0, 60),
             topicAr: String(q.topicAr || '').slice(0, 60),
@@ -2207,17 +2208,30 @@ Rules:
         let customText = '';
         let historyRows: any[] = [];
         let historyKinds: ('copy' | 'new')[] = [];
+        // The sheet source serves the professor's own stored questions word for word and only has the
+        // four options written for them, so his wording is what reaches the card. A question that
+        // carries a figure keeps it, and the figure travels with the question to the browser.
+        let sheetRows: any[] = [];
         if (source === 'courses') {
-          const sheets = asArray(await rpcAs('exam_sheet_context', { p_course: courseId, p_limit: 10 }, false));
-          if (!sheets.length) {
+          sheetRows = asArray(
+            await rpcAs('exam_question_context', { p_course: courseId, p_limit: Math.max(want * 4, 24) }, false),
+          ).filter((r: any) => String(r?.question || '').trim().length > 20);
+          if (!sheetRows.length) {
             return jsonResponse(
               { error: 'This course has no indexed sheets yet, so an exam cannot be built from it.', code: 'no_sheets' },
               200,
             );
           }
-          material = sheets
-            .map((sh: any, i: number) => `--- Sheet ${i + 1}: ${sh.title || 'lecture sheet'}\n${String(sh.body || '').slice(0, 1200)}`)
-            .join('\n\n');
+          if (sheetRows.length < want) {
+            return jsonResponse(
+              {
+                error: `This course has ${sheetRows.length} stored question${sheetRows.length === 1 ? '' : 's'} to build from, so this exam can have at most ${sheetRows.length}.`,
+                code: 'history_short',
+                available: sheetRows.length,
+              },
+              200,
+            );
+          }
         } else if (source === 'history') {
           // Their own rows, read with the service role: the exam is built from what this student has
           // actually solved, never from anyone else's history.
@@ -2286,21 +2300,35 @@ Rules:
           }
         }
         const promptFor = (n: number, rows: any[] = [], kind: 'copy' | 'new' | null = null) => {
-          const refs = rows.length
-            ? rows
-                .map((r: any, i: number) => {
-                  const sol = typeof r.solution === 'string' ? r.solution : JSON.stringify(r.solution || {});
-                  return `--- Solved question ${i + 1}\n${String(r.question || '').slice(0, 900)}\nWorked solution: ${String(sol).slice(0, 1400)}`;
-                })
-                .join('\n\n')
-            : material;
+          const refs =
+            kind === 'sheet'
+              ? rows
+                  .map((r: any, i: number) => {
+                    const ans = String(r.answer || '').trim();
+                    return `--- Sheet question ${i + 1}\n${String(r.question || '').slice(0, 900)}\n${
+                      ans ? `Stored answer: ${ans.slice(0, 400)}` : 'No stored answer: solve it yourself to know which option is right.'
+                    }`;
+                  })
+                  .join('\n\n')
+              : rows.length
+                ? rows
+                    .map((r: any, i: number) => {
+                      const sol = typeof r.solution === 'string' ? r.solution : JSON.stringify(r.solution || {});
+                      return `--- Solved question ${i + 1}\n${String(r.question || '').slice(0, 900)}\nWorked solution: ${String(sol).slice(0, 1400)}`;
+                    })
+                    .join('\n\n')
+                : material;
           const sample = Array.from({ length: Math.min(n, 2) }, (_, i) => {
             const k = i + 1;
             return `Q${k}: the question\nO1: first option\nO2: second option\nO3: third option\nO4: fourth option\nC${k}: the number of the correct option, 1 to 4\nT${k}: the topic in English, 1 to 4 words\nTA${k}: the same topic in Egyptian colloquial Arabic, 1 to 4 words\nW${k}: the first line of the worked solution\nW${k}: the next line, and the last W line states the final answer`;
           }).join('\n\n');
           const intro =
             source === 'courses'
-              ? `You are a university mathematics professor writing a multiple-choice practice exam for your own course.
+              ? kind === 'sheet'
+                ? `You are writing the four answer options for questions taken word for word from a professor's own sheet for this course.
+
+Each question below is his, exactly as it is written. Keep every question exactly as it stands: do not reword it, shorten it, tidy its notation or add to it. Where a stored answer is given, the correct option must say that answer; the other three must be the answers a student reaches from common mistakes.`
+                : `You are a university mathematics professor writing a multiple-choice practice exam for your own course.
 
 Use ONLY the lecture sheet excerpts below. Every question must be answerable from this material, in the notation and method used there. If the material covers only part of a topic, stay inside what it covers.`
               : source === 'history'
@@ -2438,7 +2466,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
         // Collect up to `target` questions of one kind, asking again for just the missing ones when a
         // reply comes back short. A copied question takes the student's own wording verbatim, whatever
         // the writer sent back, so a paraphrase can never reach the paper.
-        const collect = async (target: number, kind: 'copy' | 'new' | null, rows: any[]): Promise<any[]> => {
+        const collect = async (target: number, kind: 'copy' | 'new' | 'sheet' | null, rows: any[]): Promise<any[]> => {
           const got: any[] = [];
           let round = 0;
           while (got.length < target && round < 4) {
@@ -2451,6 +2479,13 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
             out.questions.forEach((q: any, j: number) => {
               const row = batchRows[j];
               if (kind === 'copy' && row) q.question = String(row.question || '').trim().slice(0, 1200);
+              // A sheet question is the professor's own wording, so the stored text always wins over
+              // whatever the writer echoed back, and its figure rides along with it.
+              if (kind === 'sheet' && row) {
+                q.question = String(row.question || '').trim().slice(0, 1200);
+                q.figure = row.figure_path ? String(row.figure_path) : null;
+                q.storedAnswer = row.answer ? String(row.answer) : '';
+              }
               got.push(q);
             });
             round++;
@@ -2476,7 +2511,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
             pool.push(q);
           }
         } else {
-          pool = await collect(want, null, []);
+          pool = await collect(want, source === 'courses' ? 'sheet' : null, source === 'courses' ? sheetRows : []);
         }
         // No lane answered at all, which is a busy chain rather than a bad paper.
         if (!pool.length && lastFail) return chainError(lastFail.attempts, lastFail.configured);
@@ -2507,29 +2542,61 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
         // reason the paper is served exactly as written: a broken check must never cost an exam.
         let finalQuestions = questions;
         try {
-          const checkPrompt = `You are checking a multiple-choice paper before a student sees it. Solve each question yourself, from the question text only, and ignore any answer marked elsewhere.
+          const checkPrompt = `You are checking a multiple-choice paper before a student sees it. Solve each question yourself, from the question text and the options, and ignore any answer marked elsewhere.
+
+For every question, list every option that is mathematically correct. Usually exactly one is; if two options are both right, list both. Where a stored answer is given, it is the answer the professor's sheet records, and you must say which option matches it.${source === 'courses' ? '\nA question marked [figure] depends on a drawing the student will see; judge it from the question text and the options as written.' : ''}
 
 ${questions
   .map(
     (q: any, i: number) =>
-      `Question ${i + 1}: ${q.question}\n${q.options.map((o: string, k: number) => `${k + 1}) ${o}`).join('\n')}`,
+      `Question ${i + 1}${q.figure ? ' [figure]' : ''}: ${q.question}\n${q.options.map((o: string, k: number) => `${k + 1}) ${o}`).join('\n')}${
+        q.storedAnswer ? `\nStored answer: ${String(q.storedAnswer).slice(0, 400)}` : ''
+      }`,
   )
   .join('\n\n')}
 
 Return ONLY valid JSON matching this schema:
-{"given":"the paper","required":"the number of the correct option for each question","relevantFormula":"","stepByStep":["one line per question"],"finalAnswer":"${questions
-            .map((_: any, i: number) => `${i + 1}:<option number>`)
-            .join(',')}","additionalExplanation":""}`;
+{"given":"the paper","required":"for each question, every option number that is correct, and which option matches the stored answer","relevantFormula":"","stepByStep":["one line per question"],"finalAnswer":"one line per question, in exactly this form: ${questions
+            .map((_: any, i: number) => `${i + 1}: correct=<comma separated option numbers>; stored=<option number or ->`)
+            .join(' | ')}","additionalExplanation":""}`;
           const check = await runChain(checkPrompt, [{ text: checkPrompt }], true, '', false, { budgetMs: 40000 });
           const said = String(check?.parsed?.finalAnswer || '');
-          const saidByNumber = new Map<number, number>();
-          for (const m of said.matchAll(/(\d+)\s*[:.\-]\s*([1-4])/g)) saidByNumber.set(Number(m[1]), Number(m[2]));
-          if (saidByNumber.size >= 3) {
-            const kept = questions.filter((q: any, i: number) => {
-              const saidOption = saidByNumber.get(i + 1);
-              return saidOption === undefined || saidOption - 1 === q.correct;
+          const verdict = new Map<number, { correct: number[]; stored: number | null }>();
+          for (const m of said.matchAll(
+            /(\d+)\s*[:.\-]\s*correct\s*=\s*([0-9][0-9,\s]*)(?:[;,]?\s*stored\s*=\s*([0-9]+|-))?/gi,
+          )) {
+            const list = String(m[2] || '')
+              .split(',')
+              .map((x) => Number(x.trim()))
+              .filter((x) => Number.isFinite(x) && x >= 1 && x <= 4);
+            const storedRaw = String(m[3] || '').trim();
+            verdict.set(Number(m[1]), {
+              correct: list,
+              stored: storedRaw && storedRaw !== '-' ? Number(storedRaw) : null,
             });
-            if (kept.length >= 3) finalQuestions = kept.map((q: any, i: number) => ({ ...q, n: i + 1 }));
+          }
+          // A model that ignores the shape above still answers the old way, one option number per
+          // question. That answer is read too, so the check never silently stops working.
+          const saidByNumber = new Map<number, number>();
+          if (!verdict.size) {
+            for (const m of said.matchAll(/(\d+)\s*[:.\-]\s*([1-4])/g)) saidByNumber.set(Number(m[1]), Number(m[2]));
+          }
+          const floor = Math.min(3, questions.length);
+          if (verdict.size >= floor || saidByNumber.size >= floor) {
+            const kept = questions.filter((q: any, i: number) => {
+              const v = verdict.get(i + 1);
+              if (!v) {
+                const saidOption = saidByNumber.get(i + 1);
+                return saidOption === undefined || saidOption - 1 === q.correct;
+              }
+              // Exactly one option may be right, and it must be the marked one. A stored answer, where
+              // the sheet has one, must be the marked one too, so a paper never contradicts the sheet.
+              const exactlyOne = v.correct.length === 1;
+              const markedIsRight = exactlyOne && v.correct[0] - 1 === q.correct;
+              const storedAgrees = !q.storedAnswer || v.stored === null || v.stored - 1 === q.correct;
+              return exactlyOne && markedIsRight && storedAgrees;
+            });
+            if (kept.length >= floor) finalQuestions = kept.map((q: any, i: number) => ({ ...q, n: i + 1 }));
           }
         } catch (_e) {
           // fail open: the paper is served as written
@@ -2540,7 +2607,10 @@ Return ONLY valid JSON matching this schema:
         // writer's own work and are not put through the check again: the check is a safety net, not the
         // source of truth. If the chain still cannot produce the whole paper it is refused, not sold.
         if (finalQuestions.length < want) {
-          const extra = await collect(want - finalQuestions.length, source === 'history' ? 'new' : null, historyRows);
+          const extra =
+            source === 'courses'
+              ? await collect(want - finalQuestions.length, 'sheet', sheetRows.slice(want))
+              : await collect(want - finalQuestions.length, source === 'history' ? 'new' : null, historyRows);
           finalQuestions = finalQuestions.concat(extra).slice(0, want).map((q: any, i: number) => ({ ...q, n: i + 1 }));
         }
         if (finalQuestions.length < want) {
@@ -2586,7 +2656,12 @@ Return ONLY valid JSON matching this schema:
           difficulty: level,
           source,
           minutes: examMinutes,
-          questions: finalQuestions.map((q: any) => ({ n: q.n, question: q.question, options: q.options })),
+          questions: finalQuestions.map((q: any) => ({
+            n: q.n,
+            question: q.question,
+            options: q.options,
+            figure: q.figure ? String(q.figure) : null,
+          })),
         });
       }
 

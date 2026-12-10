@@ -129,6 +129,7 @@ export default function Papers({ lang }: { lang: 'en' | 'ar' }) {
             correctOption={q.correctOption}
             solution={q.solution}
             solutionSource={q.solutionSource}
+            figure={q.figure}
             ar={ar}
           />
         ))}

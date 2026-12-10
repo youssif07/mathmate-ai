@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronUp, XCircle } from 'lucide-react';
 import { MathText } from './lib/mathText';
+import { FigureBox } from './lib/FigureBox';
 
 type Step = { text: string; math?: string };
 type Solution = { intro?: string; steps?: Step[]; closing?: string; closingMath?: string };
@@ -22,6 +23,7 @@ export default function ReviewCard({
   correctOption,
   solution,
   solutionSource,
+  figure,
   ar,
 }: {
   n: number;
@@ -35,6 +37,7 @@ export default function ReviewCard({
   correctOption?: string;
   solution?: Solution | null;
   solutionSource?: string;
+  figure?: string | null;
   ar: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -68,6 +71,7 @@ export default function ReviewCard({
           <MathText text={question} />
         </p>
       )}
+      <FigureBox path={figure} ar={ar} />
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
