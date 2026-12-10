@@ -2087,8 +2087,16 @@ function verifyCandidate(question, candidate) {
     if (!m) return { ok: false, why: 'no expression to evaluate' };
     const g = compileExpression(m[1]);
     if (!g) return { ok: false, why: 'expression not evaluable' };
+    // Both sides have to be numbers before a comparison means anything. A question whose tail after
+    // the equals sign still carries an x, or an answer that is a function rather than a value, is not
+    // this shape: say so and leave the card alone rather than calling it wrong.
     const want = g(scopeAt(1.4));
+    const want2 = g(scopeAt(2.3));
     const got = f(scopeAt(1.4));
+    const got2 = f(scopeAt(2.3));
+    if (![want, want2, got, got2].every(Number.isFinite)) return { ok: false, why: 'value: not a number' };
+    if (Math.abs(want - want2) > 1e-9 * Math.max(1, Math.abs(want))) return { ok: false, why: 'value: question side is not a number' };
+    if (Math.abs(got - got2) > 1e-9 * Math.max(1, Math.abs(got))) return { ok: false, why: 'value: answer is not a constant' };
     return { ok: near(want, got), why: `${got} vs ${want}` };
   }
 
@@ -2112,6 +2120,40 @@ const verifyCardAnswer = (question, candidate) => {
   }
 };
 // ==== end answer verifier ====
+
+// The row a card is filed under. Shared by the paper path and the warming job so both compute the
+// same key from the same text.
+const cardCacheRow = (courseId: string, row: any, card: any, verdict: string) => JSON.stringify([{
+  question_hash: cardHash(String(row?.question || '')),
+  course_id: courseId,
+  q_no: row?.q_no ? String(row.q_no) : null,
+  card: {
+    question: String(card?.question || ''),
+    options: Array.isArray(card?.options) ? card.options.map((o: any) => String(o)) : [],
+    correct: Number(card?.correct),
+    topic: card?.topic ?? null,
+    topic_ar: card?.topic_ar ?? null,
+    why: card?.why ?? null,
+  },
+  verdict,
+}]);
+
+// A stored question's options are written once and then kept: a later paper reuses the same four
+// options and the same marked answer instead of paying for the writer again, and every student sees
+// the same card. The key is a hash of the question text, so a re-ingested row cannot serve a stale
+// card. Nothing here can break a paper: every use is wrapped and falls back to writing the card.
+const cardHash = (text: string): string => {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const str = String(text || '').replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str.charCodeAt(i);
+    h1 = (h1 ^ c) * 0x01000193 >>> 0;
+    h2 = (h2 + c * (i + 7)) >>> 0;
+    h2 = (h2 ^ (h2 << 5)) >>> 0;
+  }
+  return 'q1:' + h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0') + ':' + str.length;
+};
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -2792,8 +2834,13 @@ Rules:
         // check looks attempts up by it.
         const courseId = source === 'courses' ? String(body.courseId || '').trim() : 'exam-' + source;
         if (source === 'courses' && !courseId) return jsonResponse({ error: 'Pick a course first.', code: 'no_course' }, 400);
+        // Warming a card on purpose: the cache is filled slowly, one question at a time, by a job
+        // that is not a student. It builds a card with exactly the code a paper uses and stores it
+        // through the same path, but it creates no attempt, spends nothing and is not gated by the
+        // one-paper-at-a-time rule.
+        const warmOnly = (body as any).warmOnly === true;
         let gate: any = null;
-        try {
+        if (!warmOnly) try {
           gate = asArray(await rpcAs('exam_can_start', { p_course: courseId }, false))[0];
         } catch (e) {
           return jsonResponse(
@@ -2801,12 +2848,12 @@ Rules:
             502,
           );
         }
-        if (!gate?.allowed) {
+        if (!warmOnly && !gate?.allowed) {
           return jsonResponse({ error: gate?.reason || 'An exam is not available right now.', code: 'exam_limit' });
         }
         // A paper that is still running is handed back instead of a new one, so a refresh does not
         // burn the day's exam.
-        if (gate.attempt_id) {
+        if (!warmOnly && gate?.attempt_id) {
           const existing = asArray(await rpcAs('exam_get', { p_id: gate.attempt_id }, false))[0];
           if (existing) {
             return jsonResponse({
@@ -3111,7 +3158,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
         };
         // Exactly one option must carry the stored number, or the question does not ship.
         // How the card check went, per paper, so a run can be counted instead of guessed at.
-        const verifyCounts = { pass: 0, fail: 0, unchecked: 0 };
+        const verifyCounts = { pass: 0, fail: 0, unchecked: 0, reused: 0 };
         const numericCardSound = (answer: string, options: string[]): boolean | null => {
           const want = numericValue(answer);
           if (want === null) return null;
@@ -3267,6 +3314,76 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
           if (kind === 'sheet' || kind === 'copy') {
             const got: any[] = [];
             const tried = new Set<number>();
+            // Cards already written and checked for these exact questions come first, so the writer
+            // is only asked about the rows that have never been done.
+            const cardCache = new Map<string, any>();
+            const storeCard = (row: any, card: any, verdict: string) => {
+              try {
+                if (!row?.question) return;
+                const body = JSON.stringify([{
+                  question_hash: cardHash(String(row.question)),
+                  course_id: courseId,
+                  q_no: row?.q_no ? String(row.q_no) : null,
+                  card: {
+                    question: String(card.question || ''),
+                    options: Array.isArray(card.options) ? card.options.map((o: any) => String(o)) : [],
+                    correct: Number(card.correct),
+                    topic: card.topic ?? null,
+                    topic_ar: card.topic_ar ?? null,
+                    why: card.why ?? null,
+                  },
+                  verdict,
+                }]);
+                fetchWithTimeout(
+                  SUPABASE_URL_ENV + '/rest/v1/exam_card_cache?on_conflict=question_hash',
+                  {
+                    method: 'POST',
+                    headers: { ...serverHeaders(), Prefer: 'resolution=merge-duplicates,return=minimal' },
+                    body,
+                  },
+                  4000,
+                ).catch(() => {});
+              } catch (_e) {
+                // a card that cannot be cached is still a card
+              }
+            };
+            if (kind === 'sheet' && rows.length) {
+              try {
+                const cRes = await fetchWithTimeout(
+                  SUPABASE_URL_ENV + '/rest/v1/exam_card_cache?select=question_hash,card&course_id=eq.' +
+                    encodeURIComponent(String(courseId)) + '&limit=4000',
+                  { headers: serverHeaders() },
+                  4000,
+                );
+                if (cRes.ok) {
+                  for (const r of (await cRes.json()) as any[]) {
+                    if (r?.question_hash && r?.card) cardCache.set(String(r.question_hash), r.card);
+                  }
+                }
+              } catch (_e) {
+                // no cache this time; the paper is written the old way
+              }
+              rows.forEach((row: any, i: number) => {
+                if (got.length >= target) return;
+                const hit = cardCache.get(cardHash(String(row?.question || '')));
+                if (!hit) return;
+                const opts = Array.isArray(hit.options) ? hit.options.map((o: any) => String(o)) : [];
+                const right = Number(hit.correct);
+                if (opts.length !== 4 || !opts.every(Boolean) || !(right >= 0 && right <= 3)) return;
+                tried.add(i);
+                verifyCounts.reused += 1;
+                got.push({
+                  question: String(hit.question || row.question),
+                  options: opts,
+                  correct: right,
+                  topic: hit.topic ?? null,
+                  topic_ar: hit.topic_ar ?? null,
+                  why: hit.why ?? null,
+                  figure: row?.figure_path ? String(row.figure_path) : null,
+                  storedAnswer: row?.answer ? String(row.answer) : '',
+                });
+              });
+            }
             const askRow = async (row: any, compact: boolean) => {
               const left = WRITE_BUDGET_MS - (Date.now() - writeStarted);
               if (left < 9000) return null;
@@ -3291,6 +3408,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
               // check cannot judge is kept and counted, never guessed at.
               const marked = Number(q.correct);
               const chosen = Array.isArray(q.options) && Number.isFinite(marked) ? String(q.options[marked] || '') : '';
+              let verdict = 'unchecked';
               if (chosen) {
                 const v = verifyCardAnswer(String(stored || q.question || ''), chosen);
                 verifyCounts[v.verdict] += 1;
@@ -3298,11 +3416,13 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
                   sheetDebug.push('marked answer fails the check: ' + v.why.replace(/\s+/g, ' ').slice(0, 90));
                   return false;
                 }
+                verdict = v.verdict;
               }
               if (stored) q.question = stored.slice(0, 1200);
               if (kind === 'sheet') {
                 q.figure = row?.figure_path ? String(row.figure_path) : null;
                 q.storedAnswer = row?.answer ? String(row.answer) : '';
+                storeCard(row, q, verdict);
               }
               return true;
             };
@@ -3368,6 +3488,37 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
           }
           return got.slice(0, target);
         };
+        if (warmOnly) {
+          // The rows to warm come from the caller, exactly as the pool stores them, so the hash a
+          // warmed card is filed under is the same hash a paper looks it up by.
+          const asked = Array.isArray((body as any).warmRows) ? (body as any).warmRows : [];
+          const rowsToWarm = asked.length ? asked : sheetRows.slice(0, 1);
+          const out = rowsToWarm.length ? await collect(1, 'sheet', rowsToWarm) : [];
+          // Awaited, not fired and forgotten: this function stops the moment the response goes out,
+          // so a card that is only written in the background would be lost.
+          if (out.length) {
+            try {
+              await fetchWithTimeout(
+                SUPABASE_URL_ENV + '/rest/v1/exam_card_cache?on_conflict=question_hash',
+                {
+                  method: 'POST',
+                  headers: { ...serverHeaders(), Prefer: 'resolution=merge-duplicates,return=minimal' },
+                  body: cardCacheRow(courseId, rowsToWarm[0], out[0], verifyCounts.pass ? 'pass' : 'unchecked'),
+                },
+                8000,
+              );
+            } catch (_e) {
+              // the card was built but could not be filed; the job will try it again
+            }
+          }
+          return jsonResponse({
+            warmed: out.length,
+            card: out[0] || null,
+            verify: verifyCounts,
+            // Why nothing came back, so a warming job can tell a cooling lane from a bad row.
+            detail: out.length ? undefined : sheetDebug.slice(0, 2).join(' || ') || 'EMPTY REPLY',
+          });
+        }
         if (source === 'history' && historyRows.length) {
           const copyRows = historyRows.filter((_: any, i: number) => historyKinds[i] === 'copy');
           const newRows = historyRows.filter((_: any, i: number) => historyKinds[i] !== 'copy');

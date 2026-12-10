@@ -77,6 +77,9 @@ export default function Exam({ lang, onSignIn }: { lang: 'en' | 'ar'; onSignIn?:
   // questions it asks the server are theirs to ask.
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [myUniName, setMyUniName] = useState('');
+  // Set when the student has asked for their university and nobody has approved them yet. Without it
+  // the page told a student who had just picked a university to go and pick one.
+  const [pendingUni, setPendingUni] = useState('');
   const [paper, setPaper] = useState<Paper | null>(null);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [grade, setGrade] = useState<Grade | null>(null);
@@ -156,6 +159,10 @@ export default function Exam({ lang, onSignIn }: { lang: 'en' | 'ar'; onSignIn?:
       if (myUni) {
         const u = await db.rpc('my_university');
         if (!u.error) setMyUniName(String(((u.data || []) as any[])[0]?.name || ''));
+      } else if (!staff) {
+        const a = await db.rpc('my_access_request');
+        const req = ((a.data || []) as any[])[0];
+        setPendingUni(req && String(req.status) === 'pending' ? String(req.university_name || '') : '');
       }
       // How many questions this student has actually solved, so the history source can say what it can
       // honestly offer instead of building an empty exam.
@@ -203,14 +210,18 @@ export default function Exam({ lang, onSignIn }: { lang: 'en' | 'ar'; onSignIn?:
       ar: 'كورسات جامعتي',
       hintEn: courses.length
         ? 'Questions from your own professor sheets'
-        : myUniName
-          ? 'Your university has no indexed sheets yet'
-          : 'Set your university to see its courses',
+        : pendingUni
+          ? `Your ${pendingUni} access request is waiting for approval`
+          : myUniName
+            ? 'Your university has no indexed sheets yet'
+            : 'Set your university to see its courses',
       hintAr: courses.length
         ? 'أسئلة من شيتات الدكتور بتاعتك'
-        : myUniName
-          ? 'جامعتك لسه مفيش لها شيتات مفهرسة'
-          : 'حدّد جامعتك عشان تشوف كورساتها',
+        : pendingUni
+          ? `طلبك لجامعة ${pendingUni} مستني موافقة المشرف`
+          : myUniName
+            ? 'جامعتك لسه مفيش لها شيتات مفهرسة'
+            : 'حدّد جامعتك عشان تشوف كورساتها',
       disabled: courses.length === 0,
     },
     {

@@ -22,6 +22,17 @@ type Row = {
   sheets_access: boolean;
 };
 
+type PendingReq = {
+  request_id: string;
+  user_id: string;
+  full_name: string | null;
+  email: string;
+  student_no: string | null;
+  message: string | null;
+  university_name: string;
+  created_at: string;
+};
+
 type Act = {
   id: string;
   at: string;
@@ -107,6 +118,9 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // Students who asked for their university and are still waiting. The request also lands in the
+  // Inbox as a message, but that buries it; this is the one place an admin can clear the queue.
+  const [pend, setPend] = useState<PendingReq[]>([]);
   const [breakdown, setBreakdown] = useState<{ label: string; amount: number }[] | null>(null);
   const [exams, setExams] = useState<
     { id: string; course_code: string | null; status: string; score: number | null; total: number | null; started_at: string; submitted_at: string | null; void_reason: string | null; void_at: string | null }[] | null
@@ -148,6 +162,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     if (!ul.error) setUnis(((ul.data || []) as { id: string; name: string; courses: number }[]));
     const g = await supabase.rpc('owner_guest_sessions');
     if (!g.error) setGuests((g.data || []) as Guest[]);
+    const pq = await supabase.rpc('staff_pending_access_requests');
+    if (!pq.error) setPend((pq.data || []) as PendingReq[]);
     const bl = await supabase.rpc('admin_block_states');
     if (!bl.error) {
       const map: Record<string, { support: string | null; solve: string | null }> = {};
@@ -172,6 +188,17 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     }, 30000);
     return () => clearInterval(every);
   }, [load, busy]);
+
+  // Approve or refuse a waiting university request in one click. The server writes the message the
+  // student reads, so nothing here needs typing.
+  const decidePending = async (row: PendingReq, approve: boolean) => {
+    if (!supabase) return;
+    setBusy('pend:' + row.request_id);
+    const r = await supabase.rpc('decide_university_access', { p_request: row.request_id, p_approve: approve });
+    setBusy(null);
+    if (r.error) setErr(r.error.message);
+    else setPend((prev) => prev.filter((x) => x.request_id !== row.request_id));
+  };
 
   const grantAccess = async () => {
     if (!supabase || !detailFor || !grantUni) return;
@@ -387,6 +414,52 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
           'قاعدة البيانات تخزّن كلمات المرور مشفّرة، فمفيش حد - ولا المشرف - يقدر يقرأ كلمة مرور موجودة. الزر الموجود أمام كل مستخدم بيعمل كلمة مرور جديدة ويعرضها لك مرة واحدة لتمررها له. ده إعادة تعيين، مش كشف لكلمة المرور القديمة.',
         )}
       </p>
+
+      {pend.length > 0 && (
+        <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 space-y-3">
+          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+            {t(
+              `${pend.length} waiting for university approval`,
+              `${pend.length} مستني موافقة الجامعة`,
+            )}
+          </div>
+          <div className="space-y-2">
+            {pend.map((p) => (
+              <div
+                key={p.request_id}
+                className="flex flex-wrap items-center gap-2 justify-between p-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900"
+              >
+                <div className="text-[11px] leading-snug">
+                  <div className="font-semibold text-slate-800 dark:text-slate-100">
+                    {p.full_name || p.email} <span className="font-normal text-slate-500">· {p.email}</span>
+                  </div>
+                  <div className="text-slate-500">
+                    {p.university_name}
+                    {p.student_no ? ` · ${t('student no.', 'رقم الطالب')} ${p.student_no}` : ''}
+                    {p.message ? ` · ${p.message.slice(0, 80)}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => void decidePending(p, true)}
+                    disabled={busy === 'pend:' + p.request_id}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold disabled:opacity-50"
+                  >
+                    {t('Approve', 'موافقة')}
+                  </button>
+                  <button
+                    onClick={() => void decidePending(p, false)}
+                    disabled={busy === 'pend:' + p.request_id}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-medium disabled:opacity-50"
+                  >
+                    {t('Refuse', 'رفض')}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {fresh && (
         <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 space-y-2">
