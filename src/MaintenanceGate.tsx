@@ -52,15 +52,32 @@ export default function MaintenanceGate({ children }: { children: React.ReactNod
   }, []);
 
   useEffect(() => {
-    void check();
-    if (!supabase) return;
-    // Signing in or out changes the answer (the owner comes in, everyone else is sent back out).
-    // A token refresh does not, so only these two events re-ask.
+    if (!supabase) {
+      void check();
+      return;
+    }
+    // The first answer must be asked AFTER the auth client has restored the session it has in
+    // storage. Asking before that asks as an anonymous visitor, which would show the owner the
+    // maintenance page on every reload. INITIAL_SESSION is that moment; the timer is the fallback
+    // for a browser where the event never arrives.
+    let started = false;
+    const start = () => {
+      if (started) return;
+      started = true;
+      void check();
+    };
+    const timer = setTimeout(start, 2000);
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       setSignedIn(Boolean(session?.user));
-      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') void check();
+      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'INITIAL_SESSION') {
+        start();
+        void check();
+      }
     });
-    return () => sub.subscription.unsubscribe();
+    return () => {
+      clearTimeout(timer);
+      sub.subscription.unsubscribe();
+    };
   }, [check]);
 
   if (!checked) {
