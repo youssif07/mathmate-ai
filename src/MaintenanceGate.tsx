@@ -19,27 +19,38 @@ import AuthGate from './AuthGate';
  */
 export default function MaintenanceGate({ children }: { children: React.ReactNode }) {
   // checked=false renders a neutral loader, so a locked site never flashes the app first.
-  const [state, setState] = useState<{ checked: boolean; locked: boolean }>({ checked: false, locked: false });
+  const [state, setState] = useState<{ checked: boolean; locked: boolean; signedIn: boolean }>({
+    checked: false,
+    locked: false,
+    signedIn: false,
+  });
   const [staffSignIn, setStaffSignIn] = useState(false);
 
   const check = useCallback(async () => {
     setState((s) => ({ ...s, checked: false }));
     if (!supabase) {
       // No backend configured: nothing to enforce here, and the app itself is unusable anyway.
-      setState({ checked: true, locked: false });
+      setState({ checked: true, locked: false, signedIn: false });
       return;
+    }
+    let signedIn = false;
+    try {
+      const { data: session } = await supabase.auth.getSession();
+      signedIn = Boolean(session?.session?.user);
+    } catch (_e) {
+      signedIn = false;
     }
     try {
       const { data, error } = await supabase.rpc('app_access_state');
       if (error) {
         // A read that fails is not a reason to lock people out of a working site; the server-side
         // lock still refuses every solve and every shared link.
-        setState({ checked: true, locked: false });
+        setState({ checked: true, locked: false, signedIn });
         return;
       }
-      setState({ checked: true, locked: Boolean(data?.maintenance) && !Boolean(data?.exempt) });
+      setState({ checked: true, locked: Boolean(data?.maintenance) && !Boolean(data?.exempt), signedIn });
     } catch (_e) {
-      setState({ checked: true, locked: false });
+      setState({ checked: true, locked: false, signedIn });
     }
   }, []);
 
@@ -63,7 +74,9 @@ export default function MaintenanceGate({ children }: { children: React.ReactNod
   }
 
   if (state.locked) {
-    if (staffSignIn) {
+    // The sign-in screen only stands in for the maintenance page while nobody is signed in: a
+    // non-owner who signs in there is dropped straight back onto the maintenance page.
+    if (staffSignIn && !state.signedIn) {
       // The ordinary sign-in screen, with nothing behind it: whoever signs in is checked again,
       // and a non-owner is dropped straight back onto the maintenance page.
       return <AuthGate>{() => <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />}</AuthGate>;
