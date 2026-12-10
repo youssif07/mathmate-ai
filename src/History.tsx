@@ -187,7 +187,7 @@ export function HistoryList({
           <div key={item.id} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
             <div className="p-3.5 flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-sm font-medium break-words">{item.question}</p>
+                <div className="text-sm font-medium break-words"><MathText text={item.question} /></div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {item.timestamp}
                   {courseLabel(item.courseId) ? ` · ${courseLabel(item.courseId)}` : ''}

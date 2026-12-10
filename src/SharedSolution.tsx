@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from './lib/supabase';
 import { SolutionBody } from './History';
+import { MathText } from './lib/mathText';
 
 /**
  * The page a shared link opens. It works with no account: it reads one solution by its
@@ -65,7 +66,7 @@ export default function SharedSolution({ token }: { token: string }) {
           <>
             <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">Shared solution</p>
-              <p className="text-base font-medium mt-1 break-words">{data.question}</p>
+              <div className="text-base font-medium mt-1 break-words"><MathText text={data.question} /></div>
               <p className="text-[11px] text-slate-500 mt-1">
                 {new Date(data.created_at).toLocaleDateString()} · {data.course_id ? String(data.course_id).toUpperCase() : 'Open Math'}
               </p>

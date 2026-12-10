@@ -86,11 +86,17 @@ export default function ReviewCard({
         <div id={'review-' + n} className="mt-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-3 space-y-2">
           <p className="text-sm text-slate-700 dark:text-slate-200">
             <span className="font-semibold">{t('Your answer', 'إجابتك')}: </span>
-            {got >= 0 ? `(${letters[got]}) ${opts[got] ?? ''}` : t('left blank', 'سايبها فاضية')}
+            {got >= 0 ? (
+              <>
+                ({letters[got]}) <MathText text={opts[got] ?? ''} />
+              </>
+            ) : (
+              t('left blank', 'سايبها فاضية')
+            )}
           </p>
           <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
             {t('Correct answer', 'الإجابة الصح')}: {marked >= 0 ? `(${letters[marked]}) ` : ''}
-            {correctOption || opts[marked] || ''}
+            <MathText text={correctOption || opts[marked] || ''} />
           </p>
           {steps.length > 0 ? (
             <div className="pt-1 space-y-2 text-sm text-slate-700 dark:text-slate-200">
