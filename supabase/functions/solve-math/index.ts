@@ -1475,6 +1475,644 @@ const newPassword = () => {
   return chars.join('');
 };
 
+// ==== answer verifier ====
+// An independent check of the option the writer marked correct, ported from the offline checks that
+// were run against the stored sheets. It reads the question, not the stored answer, so a card can be
+// judged even when the sheet's answer is wrong. Anything it cannot judge is left alone.
+const MM_VERIFIER = (() => {
+const EXPR = (() => {
+// A real tokenizer and recursive-descent parser for the maths the sheets carry, so a candidate
+// answer can be checked numerically against the question instead of trusted.
+
+const FUNCS = {
+  sin: Math.sin, cos: Math.cos, tan: Math.tan, sec: (x) => 1 / Math.cos(x), csc: (x) => 1 / Math.sin(x),
+  cot: (x) => 1 / Math.tan(x), sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
+  asin: Math.asin, acos: Math.acos, atan: Math.atan, ln: Math.log, log: Math.log, exp: Math.exp,
+  sqrt: Math.sqrt, cbrt: Math.cbrt, abs: Math.abs,
+};
+const NAMES = Object.keys(FUNCS).sort((a, b) => b.length - a.length);
+const VARS = ['theta', 'x', 'y', 'z', 't', 'u', 'v', 's', 'r', 'n', 'k', 'a', 'b', 'm', 'w', 'h', 'C', 'c', 'A', 'B', 'K', 'ca', 'cb', 'cc', 'cd', 'ya', 'yb', 'yc'];
+
+function latexToText(src) {
+  let s = String(src || '');
+  s = s.replace(/\$/g, '');
+  s = s.replace(/\\text\{[^{}]*\}/g, ' ');
+  s = s.replace(/\\left|\\right|\\displaystyle|\\limits|\\bigl|\\bigr|\\Big|\\big/g, ' ');
+  s = s.replace(/\\dfrac|\\tfrac/g, '\\frac');
+  s = s.replace(/\\partial/g, 'd');
+  s = s.replace(/\\operatorname\{([a-zA-Z]+)\}/g, '$1');
+  s = s.replace(/\\pi\b/g, 'pi');
+  s = s.replace(/\\theta\b/g, 'theta');
+  // Inverse-function notation: \sin^{-1} means asin, not 1/sin.
+  s = s.replace(/\\(sin|cos|tan|sec|csc|cot)\^\{-?1\}/g, (m, f) => 'a' + f);
+  s = s.replace(/\\(sin|cos|tan|sec|csc|cot|sinh|cosh|tanh|asin|acos|atan|ln|log|exp)\b/g, '$1');
+  s = s.replace(/\\arcsin/g, 'asin').replace(/\\arccos/g, 'acos').replace(/\\arctan/g, 'atan');
+  s = s.replace(/\\cdot|\\times/g, '*');
+  s = s.replace(/\\,|\\;|\\!|\\quad|\\qquad|\\ /g, ' ');
+  s = s.replace(/−/g, '-').replace(/×/g, '*').replace(/÷/g, '/').replace(/≤/g, '<=').replace(/≥/g, '>=');
+  // Flatten nested superscript/subscript groups so the sqrt/frac pass can see them.
+  for (let i = 0; i < 12; i += 1) {
+    const before = s;
+    s = s.replace(/\^\{([^{}]*)\}/g, '^($1)');
+    s = s.replace(/_\{([^{}]*)\}/g, '_($1)');
+    if (s === before) break;
+  }
+  for (let i = 0; i < 24; i += 1) {
+    const before = s;
+    s = s.replace(/\\sqrt\[3\]\{([^{}]*)\}/g, 'cbrt($1)');
+    s = s.replace(/\\sqrt\{([^{}]*)\}/g, 'sqrt($1)');
+    s = s.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '(($1)/($2))');
+    if (s === before) break;
+  }
+  s = s.replace(/\[|\]/g, (m) => (m === '[' ? '(' : ')'));
+  s = s.replace(/[{}]/g, '');
+  // |expression| is an absolute value on these sheets.
+  for (let i = 0; i < 4; i += 1) {
+    const before = s;
+    s = s.replace(/\|([^|]+)\|/g, 'abs($1)');
+    if (s === before) break;
+  }
+  s = s.replace(/\^/g, '^');
+  s = s.replace(/\\/g, ' ');
+  return s.trim();
+}
+
+function tokenize(text) {
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (/\s/.test(ch)) { i += 1; continue; }
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(text[i + 1] || ''))) {
+      let j = i;
+      while (j < text.length && /[0-9.]/.test(text[j])) j += 1;
+      out.push({ t: 'num', v: Number(text.slice(i, j)) });
+      i = j;
+      continue;
+    }
+    if (/[a-zA-Z]/.test(ch)) {
+      const rest = text.slice(i).toLowerCase();
+      const fn = NAMES.find((n) => rest.startsWith(n));
+      if (fn) { out.push({ t: 'fn', v: fn }); i += fn.length; continue; }
+      const vr = VARS.find((v) => rest.startsWith(v));
+      if (vr) { out.push({ t: 'var', v: vr }); i += vr.length; continue; }
+      if (rest.startsWith('pi')) { out.push({ t: 'num', v: Math.PI }); i += 2; continue; }
+      if (rest.startsWith('e') && !/[a-zA-Z]/.test(rest[1] || '')) { out.push({ t: 'num', v: Math.E }); i += 1; continue; }
+      out.push({ t: 'var', v: ch.toLowerCase() });
+      i += 1;
+      continue;
+    }
+    if ('+-*/^()'.includes(ch)) { out.push({ t: ch }); i += 1; continue; }
+    if (ch === ',') { out.push({ t: ',' }); i += 1; continue; }
+    return null; // a character we do not understand: the answer is not an expression
+  }
+  return out;
+}
+
+// expr := term (('+'|'-') term)* ; term := unary (('*'|'/') unary)* ; unary := ('-')? power ;
+// power := atom ('^' unary)? ; atom := num | var | fn '(' expr ')' | '(' expr ')' | fn atom
+function parse(tokens) {
+  let p = 0;
+  const peek = () => tokens[p];
+  const eat = (t) => { if (tokens[p] && tokens[p].t === t) { p += 1; return true; } return false; };
+
+  function expr() {
+    let node = term();
+    for (;;) {
+      if (eat('+')) node = { k: '+', a: node, b: term() };
+      else if (eat('-')) node = { k: '-', a: node, b: term() };
+      else return node;
+    }
+  }
+  function term() {
+    let node = unary();
+    for (;;) {
+      if (eat('*')) node = { k: '*', a: node, b: unary() };
+      else if (eat('/')) node = { k: '/', a: node, b: unary() };
+      else if (peek() && (peek().t === 'num' || peek().t === 'var' || peek().t === 'fn' || peek().t === '(')) {
+        node = { k: '*', a: node, b: unary() }; // implicit multiplication
+      } else return node;
+    }
+  }
+  function unary() {
+    if (eat('-')) return { k: 'neg', a: unary() };
+    if (eat('+')) return unary();
+    return power();
+  }
+  function power() {
+    const base = atom();
+    if (eat('^')) return { k: '^', a: base, b: unary() };
+    return base;
+  }
+  function atom() {
+    const tok = peek();
+    if (!tok) throw new Error('unexpected end');
+    if (tok.t === 'num') { p += 1; return { k: 'num', v: tok.v }; }
+    if (tok.t === 'var') { p += 1; return { k: 'var', v: tok.v }; }
+    if (tok.t === 'fn') {
+      p += 1;
+      // sin^2 x means (sin x)^2, so the exponent is read first and the argument after it.
+      if (peek() && peek().t === '^') {
+        p += 1;
+        const exp = unary();
+        let arg;
+        if (eat('(')) { arg = expr(); if (!eat(')')) throw new Error('missing )'); }
+        else arg = power();
+        return { k: '^', a: { k: 'fn', v: tok.v, a: arg }, b: exp };
+      }
+      if (eat('(')) { const inner = expr(); if (!eat(')')) throw new Error('missing )'); return { k: 'fn', v: tok.v, a: inner }; }
+      const inner = power(); // sin x^2 -> sin(x^2)
+      return { k: 'fn', v: tok.v, a: inner };
+    }
+    if (eat('(')) { const inner = expr(); if (!eat(')')) throw new Error('missing )'); return inner; }
+    throw new Error(`unexpected ${tok.t}`);
+  }
+  const node = expr();
+  if (p !== tokens.length) throw new Error('trailing input');
+  return node;
+}
+
+function evaluate(node, scope) {
+  switch (node.k) {
+    case 'num': return node.v;
+    case 'var': {
+      const v = scope[node.v];
+      return typeof v === 'number' ? v : NaN;
+    }
+    case 'neg': return -evaluate(node.a, scope);
+    case '+': return evaluate(node.a, scope) + evaluate(node.b, scope);
+    case '-': return evaluate(node.a, scope) - evaluate(node.b, scope);
+    case '*': return evaluate(node.a, scope) * evaluate(node.b, scope);
+    case '/': return evaluate(node.a, scope) / evaluate(node.b, scope);
+    case '^': return Math.pow(evaluate(node.a, scope), evaluate(node.b, scope));
+    case 'fn': {
+      const f = FUNCS[node.v];
+      return f(evaluate(node.a, scope));
+    }
+    default: return NaN;
+  }
+}
+
+// Compile an answer into f(scope) -> number, or null when it is not an expression we can evaluate.
+function compileExpression(raw) {
+  const text = latexToText(raw);
+  if (!text) return null;
+  if (/[=<>]/.test(text)) return null;
+  if (/[ijk]\b/.test(text) && /[ijk]\s*$/.test(text.trim())) return null;
+  const tokens = tokenize(text);
+  if (!tokens || !tokens.length) return null;
+  let ast;
+  try { ast = parse(tokens); } catch (_e) { return null; }
+  const f = (scope) => evaluate(ast, scope);
+  // Reject an expression that cannot be evaluated at a generic point: it is not a real function.
+  const probes = [
+    { x: 1.1, y: 1.3, z: 0.7, t: 1.7, u: 0.9, v: 1.2, s: 1.4, r: 1.6, n: 2, k: 3, a: 1, b: 2, m: 3, w: 1, h: 2, C: 1.7, c: 1.7, A: 2.3, B: 0.9, K: 1.3, ca: 1.7, cb: 2.3, cc: -0.9, cd: 0.4, ya: 1.2, yb: -0.7, yc: 0.5 },
+    { x: -0.4, y: 0.6, z: 1.2, t: -0.6, u: 0.4, v: 0.9, s: 0.5, r: 0.8, n: 2, k: 3, a: 1, b: 2, m: 3, w: 1, h: 2, C: -1.1, c: -1.1, A: 0.7, B: 1.9, K: -0.6, ca: 2.1, cb: -1.4, cc: 0.8, cd: 1.2, ya: -0.4, yb: 0.9, yc: -1.1 },
+    { x: 0.25, y: 0.45, z: 0.35, t: 0.2, u: 0.3, v: 0.4, s: 0.35, r: 0.5, n: 2, k: 3, a: 1, b: 2, m: 3, w: 1, h: 2, C: 0.8, c: 0.8, A: 1.4, B: -0.3, K: 2.1, ca: 0.6, cb: 1.9, cc: 2.4, cd: -0.7, ya: 0.3, yb: 1.4, yc: 0.2 },
+  ];
+  let live = false;
+  for (const pr of probes) { if (Number.isFinite(f(pr))) { live = true; break; } }
+  if (!live) return null;
+  return f;
+}
+return { latexToText, compileExpression, FUNCS, evaluate, parse, tokenize };
+})();
+const { compileExpression, latexToText } = EXPR;
+const SHAPES = (() => {
+// Answer-shape checks: vectors, partial derivatives, critical points, double integrals, chain rule.
+// Each returns {ok, why} or null when the shape does not apply.
+
+
+const S = (v) => String(v == null ? '' : v);
+const strip$ = (s) => S(s).replace(/\$/g, '');
+
+function scopeOf(pt, extra) {
+  return { x: pt.x, y: pt.y, z: pt.z, t: pt.t || 1.3, u: 0.7, v: 0.4, s: 0.9, r: 1.1, C: 1.7, c: 1.7, ca: 1.7, cb: 2.3, cc: -0.9, cd: 0.4, ...(extra || {}) };
+}
+
+function fOfQuestion(q) {
+  const t = strip$.replace ? strip$(q) : S(q);
+  const m = t.match(/f\s*\(\s*x\s*(?:,\s*y\s*(?:,\s*z\s*)?)?\s*\)\s*=\s*([^;.]+)/);
+  if (!m) return null;
+  let body = m[1].replace(/\\,|\\quad|\\;/g, ' ').trim();
+  // stop at a comma that is not part of a function call
+  const cut = body.indexOf(',');
+  if (cut > 0) body = body.slice(0, cut);
+  return compileExpression(body);
+}
+
+function vecFieldOfQuestion(q) {
+  const t = strip$(q).replace(/\\mathbf\{([a-zA-Z])\}/g, '$1');
+  const m = t.match(/\b([A-Z])\s*=\s*([^.;]+)/);
+  if (!m) return null;
+  const body = m[2].replace(/\\,|\\quad/g, ' ').trim();
+  const parts = splitVector(body);
+  if (!parts) return null;
+  const comps = parts.map((p) => compileExpression(p));
+  if (comps.some((c) => !c)) return null;
+  return comps;
+}
+
+// "2xyi + x^2j + 3z^2k" -> ["2xy", "x^2", "3z^2"]; also handles \mathbf{i} and hats.
+function splitVector(s) {
+  let t = S(s).replace(/\\mathbf\{([a-z])\}/g, '$1').replace(/\\hat\{([a-z])\}/g, '$1').replace(/\\,|\\quad/g, ' ');
+  t = t.replace(/\$/g, '').trim();
+  if (!/[ijk]/.test(t)) return null;
+  const out = [];
+  let cur = '';
+  for (const ch of t) {
+    if (ch === 'i' || ch === 'j' || ch === 'k') {
+      // a component letter only when it stands alone (not inside sin/pi/etc.)
+      const prev = cur.slice(-1);
+      if (/[a-z]/.test(prev) && !/[0-9)\]]/.test(prev)) { cur += ch; continue; }
+      out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) return null; // trailing junk means this is not a clean vector
+  const comps = out.map((c) => c.trim()).filter((c) => c.length);
+  return comps.length >= 2 && comps.length <= 3 ? comps : null;
+}
+
+function numPartial(f, varName, pt, h) {
+  const a = { ...scopeOf(pt), [varName]: scopeOf(pt)[varName] + h };
+  const b = { ...scopeOf(pt), [varName]: scopeOf(pt)[varName] - h };
+  return (f(a) - f(b)) / (2 * h);
+}
+
+function near(a, b, tol) {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  return Math.abs(a - b) <= (tol || 2e-3) * Math.max(1, Math.abs(a), Math.abs(b));
+}
+
+function pointOf(s) {
+  const m = S(s).match(/\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*(-?\d+(?:\.\d+)?)\s*)?\)/);
+  if (!m) return null;
+  return { x: +m[1], y: +m[2], z: m[3] !== undefined ? +m[3] : 0, dim: m[3] !== undefined ? 3 : 2 };
+}
+
+const PTS = [
+  { x: 1.3, y: -0.7, z: 0.9, t: 1.1 },
+  { x: -0.6, y: 1.4, z: -1.2, t: 0.7 },
+  { x: 0.9, y: 0.5, z: 1.6, t: 1.9 },
+];
+
+// f_x = 6xy+2, f_y = 3x^2-15y^2
+function checkPartials(question, answer) {
+  const pairs = [...S(answer).matchAll(/f_\{?([xyz])\}?\s*(?:\([^)]*\))?\s*=\s*([^,;]+)/g)];
+  if (!pairs.length) return null;
+  const f = fOfQuestion(question);
+  if (!f) return { ok: false, why: 'partials: no f in question' };
+  for (const [, v, body] of pairs) {
+    const g = compileExpression(body.replace(/\\,|\\;/g, ' '));
+    if (!g) return { ok: false, why: `partials: f_${v} not an expression` };
+    for (const pt of PTS) {
+      const want = numPartial(f, v, pt, 1e-6);
+      const got = g(scopeOf(pt));
+      if (!Number.isFinite(want) || !Number.isFinite(got)) continue;
+      if (!near(want, got, 5e-3)) return { ok: false, why: `partials: f_${v} ${got} vs ${want}` };
+    }
+  }
+  return { ok: true, why: 'partials match' };
+}
+
+// gradient / curl / divergence of a vector field, answer written as Pi + Qj + Rk
+function checkVectorOp(question, answer) {
+  const q = strip$(question);
+  const comps = splitVector(answer);
+  if (!comps) return null;
+  const isGrad = /gradient/i.test(q);
+  const isCurl = /curl/i.test(q);
+  const isDiv = /divergence/i.test(q);
+  if (!isGrad && !isCurl && !isDiv) return null;
+  const f = isGrad ? fOfQuestion(question) : null;
+  const V = isGrad ? null : vecFieldOfQuestion(question);
+  const g = comps.map((c) => compileExpression(c));
+  if (g.some((x) => !x)) return { ok: false, why: 'vector: component not an expression' };
+  if (isDiv) {
+    if (!V) return { ok: false, why: 'vector: no field in question' };
+    for (const pt of PTS) {
+      const sc = scopeOf(pt);
+      const h = 1e-6;
+      let want = 0;
+      for (let i = 0; i < V.length; i += 1) {
+        const v = ['x', 'y', 'z'][i];
+        want += (V[i]({ ...sc, [v]: sc[v] + h }) - V[i]({ ...sc, [v]: sc[v] - h })) / (2 * h);
+      }
+      const got = g[0](sc);
+      if (Number.isFinite(want) && Number.isFinite(got) && !near(want, got, 5e-3)) {
+        return { ok: false, why: `divergence ${got} vs ${want}` };
+      }
+    }
+    return { ok: true, why: 'divergence matches' };
+  }
+  if (isCurl) {
+    if (!V) return { ok: false, why: 'vector: no field in question' };
+    for (const pt of PTS) {
+      const sc = scopeOf(pt);
+      const h = 1e-6;
+      const d = (i, v) => (V[i]({ ...sc, [v]: sc[v] + h }) - V[i]({ ...sc, [v]: sc[v] - h })) / (2 * h);
+      const want = [d(2, 'y') - d(1, 'z'), d(0, 'z') - d(2, 'x'), d(1, 'x') - d(0, 'y')];
+      for (let i = 0; i < 3; i += 1) {
+        const got = g[i] ? g[i](sc) : 0;
+        if (Number.isFinite(want[i]) && Number.isFinite(got) && !near(want[i], got, 5e-3)) {
+          return { ok: false, why: `curl component ${i + 1}: ${got} vs ${want[i]}` };
+        }
+      }
+    }
+    return { ok: true, why: 'curl matches' };
+  }
+  if (!f) return { ok: false, why: 'gradient: no f in question' };
+  for (const pt of PTS) {
+    const sc = scopeOf(pt);
+    for (let i = 0; i < Math.min(3, g.length); i += 1) {
+      const v = ['x', 'y', 'z'][i];
+      const want = numPartial(f, v, pt, 1e-6);
+      const got = g[i](sc);
+      if (Number.isFinite(want) && Number.isFinite(got) && !near(want, got, 5e-3)) {
+        return { ok: false, why: `gradient ${v}: ${got} vs ${want}` };
+      }
+    }
+  }
+  return { ok: true, why: 'gradient matches' };
+}
+
+// "(2,-1) is a local minimum" against f(x,y)
+function checkCritical(question, answer) {
+  const q = strip$(question);
+  const a = S(answer);
+  const kind = /saddle/i.test(a) ? 'saddle' : /local\s+minimum|minimum/i.test(a) ? 'min' : /local\s+maximum|maximum/i.test(a) ? 'max' : null;
+  const pt = pointOf(a) || pointOf(q);
+  if (!kind || !pt) return null;
+  if (!/critical|extreme|nature|classify|stationary|maximum|minimum/i.test(q)) return null;
+  const f = fOfQuestion(q);
+  if (!f) return { ok: false, why: 'critical: no f in question' };
+  const h = 1e-5;
+  const sc = scopeOf(pt);
+  const fx = (f({ ...sc, x: sc.x + h }) - f({ ...sc, x: sc.x - h })) / (2 * h);
+  const fy = (f({ ...sc, y: sc.y + h }) - f({ ...sc, y: sc.y - h })) / (2 * h);
+  const scale = Math.max(1, Math.abs(f(sc)));
+  if (Math.abs(fx) > 1e-2 * scale || Math.abs(fy) > 1e-2 * scale) {
+    return { ok: false, why: `critical: not stationary (${fx.toFixed(3)}, ${fy.toFixed(3)})` };
+  }
+  const hh = 1e-4;
+  const fxx = (f({ ...sc, x: sc.x + hh }) - 2 * f(sc) + f({ ...sc, x: sc.x - hh })) / (hh * hh);
+  const fyy = (f({ ...sc, y: sc.y + hh }) - 2 * f(sc) + f({ ...sc, y: sc.y - hh })) / (hh * hh);
+  const fxy = (f({ ...sc, x: sc.x + hh, y: sc.y + hh }) - f({ ...sc, x: sc.x + hh, y: sc.y - hh })
+    - f({ ...sc, x: sc.x - hh, y: sc.y + hh }) + f({ ...sc, x: sc.x - hh, y: sc.y - hh })) / (4 * hh * hh);
+  const D = fxx * fyy - fxy * fxy;
+  const tol = 1e-2 * Math.max(1, Math.abs(fxx), Math.abs(fyy));
+  let actual;
+  if (D < -tol) actual = 'saddle';
+  else if (fxx > tol) actual = 'min';
+  else if (fxx < -tol) actual = 'max';
+  else actual = 'degenerate';
+  return { ok: actual === kind, why: `critical: said ${kind}, Hessian says ${actual} (D=${D.toFixed(2)})` };
+}
+
+// nested definite integrals: \int_a^b \int_c^d f dy dx
+function checkDoubleIntegral(question, answer) {
+  const q = strip$(question);
+  if ((q.match(/\\int/g) || []).length < 2) return null;
+  const cand = compileExpression(answer);
+  if (!cand) return { ok: false, why: 'double: answer not an expression' };
+  const got = cand(scopeOf(PTS[0]));
+  if (!Number.isFinite(got)) return { ok: false, why: 'double: answer not a number' };
+  // \int_{a}^{b} \int_{c}^{d} body dy dx
+  const m = q.match(/\\int_\{?([^{}\s]+)\}?\^\{?([^{}\s]+)\}?\s*\\int_\{?([^{}\s]+)\}?\^\{?([^{}\s]+)\}?\s*([\s\S]*?)\s*d\s*([a-z])\s*d\s*([a-z])/);
+  if (!m) return { ok: false, why: 'double: bounds not readable' };
+  const [, a1, b1, a2, b2, body, inner, outer] = m;
+  const A = compileExpression(a1), B = compileExpression(b1), C = compileExpression(a2), D = compileExpression(b2);
+  const g = compileExpression(body.replace(/\\,|\\;/g, ' '));
+  if (!A || !B || !C || !D || !g) return { ok: false, why: 'double: not parsable' };
+  const sc0 = scopeOf(PTS[0]);
+  const lo1 = A(sc0), hi1 = B(sc0);
+  if (!Number.isFinite(lo1) || !Number.isFinite(hi1)) return { ok: false, why: 'double: outer bounds not numbers' };
+  const N = 240;
+  let total = 0;
+  for (let i = 0; i < N; i += 1) {
+    const o1 = lo1 + ((hi1 - lo1) * i) / N;
+    const o2 = lo1 + ((hi1 - lo1) * (i + 1)) / N;
+    const innerInt = (o) => {
+      const sc = { ...sc0, [outer]: o };
+      const lo = C(sc), hi = D(sc);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return NaN;
+      let s = 0;
+      for (let j = 0; j < N; j += 1) {
+        const p1 = lo + ((hi - lo) * j) / N;
+        const p2 = lo + ((hi - lo) * (j + 1)) / N;
+        const f1 = g({ ...sc, [inner]: p1 });
+        const f2 = g({ ...sc, [inner]: p2 });
+        s += ((f1 + f2) / 2) * (p2 - p1);
+      }
+      return s;
+    };
+    const v1 = innerInt(o1), v2 = innerInt(o2);
+    total += ((v1 + v2) / 2) * (o2 - o1);
+  }
+  if (!Number.isFinite(total)) return { ok: false, why: 'double: integration failed' };
+  return { ok: near(got, total, 5e-3), why: `double: ${got} vs ${total}` };
+}
+
+function verifyShape(question, answer) {
+  const tries = [checkPartials, checkVectorOp, checkCritical, checkDoubleIntegral];
+  for (const fn of tries) {
+    let r = null;
+    try { r = fn(question, answer); } catch (_e) { r = null; }
+    if (r) return r;
+  }
+  return null;
+}
+return { verifyShape, splitVector };
+})();
+const { verifyShape } = SHAPES;
+// Candidate verification: is this answer right for this question? Numeric, question-driven, no
+// stored answer needed.
+
+
+
+const SAMPLES = [-0.75, -0.45, -0.2, 0.15, 0.35, 0.62, 0.9, 1.35, 1.9, 2.6];
+
+const SUB = { 1: 'ca', 2: 'cb', 3: 'cc', 4: 'cd' };
+const clean = (s) => String(s || '')
+  .replace(/[cC]_\{?(\d)\}?/g, (m, d) => SUB[d] || 'ca')
+  .replace(/\s*\+\s*[cC]\s*$/, '')
+  .trim();
+
+function asFunction(answer) {
+  let raw = latexToText(clean(answer));
+  const parts = raw.split('=');
+  if (parts.length === 2) raw = parts[1];
+  else if (parts.length > 2) return null;
+  return compileExpression(raw);
+}
+
+function classify(question) {
+  const q = String(question || '').replace(/\left|\right/g, ' ');
+  if (/\\int|∫|antiderivative|integrate/i.test(q)) return 'integral';
+  if (/differentiate|derivative|find\s+y'|find\s+f'|d\s*\/\s*dx/i.test(q)) return 'derivative';
+  if (/y''|y'|\bdy\b|\bdx\b/.test(q) && /=/.test(q) && /solve|find|general solution|particular/i.test(q)) return 'ode';
+  if (/limit|lim\b/i.test(q)) return 'limit';
+  return 'value';
+}
+
+function integrandOf(question) {
+  const q = String(question || '').replace(/\$/g, '');
+  // \int ... dx  (bounds optional)
+  const m = q.match(/\\int\s*(?:_\{?([^{}]*)\}?\s*\^\{?([^{}]*)\}?)?\s*([\s\S]*?)\s*d\s*x/);
+  if (!m) return null;
+  return { lower: m[1] || null, upper: m[2] || null, body: m[3] || '' };
+}
+
+const near = (a, b, tol = 1e-3) => {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  return Math.abs(a - b) <= tol * Math.max(1, Math.abs(a), Math.abs(b));
+};
+
+function verifyCandidate(question, candidate) {
+  const shaped = verifyShape(question, candidate);
+  if (shaped) return shaped;
+  const kind = classify(question);
+  const f = asFunction(candidate);
+  if (!f) return { ok: false, why: 'not an expression' };
+  const scopeAt = (x) => ({ x, y: x + 0.31, z: x - 0.17, t: x, u: x, v: x, s: x, r: x, C: 1.7, c: 1.7, A: 2.3, B: 0.9, K: 1.3, ca: 1.7, cb: 2.3, cc: -0.9, cd: 0.4 });
+
+  if (kind === 'integral') {
+    const ig = integrandOf(question);
+    if (!ig) return { ok: false, why: 'no integrand' };
+    const g = asFunction(ig.body);
+    if (!g) return { ok: false, why: 'integrand not an expression' };
+    if (ig.lower && ig.upper) {
+      const lo = compileExpression(ig.lower), hi = compileExpression(ig.upper);
+      if (!lo || !hi) return { ok: false, why: 'bounds not numbers' };
+      const a = lo(scopeAt(0)), b = hi(scopeAt(0));
+      if (!Number.isFinite(a) || !Number.isFinite(b)) return { ok: false, why: 'bounds not numbers' };
+      const n = 4000;
+      let sum = 0;
+      for (let i = 0; i < n; i += 1) {
+        const p = a + ((b - a) * i) / n;
+        const q2 = a + ((b - a) * (i + 1)) / n;
+        sum += ((g(scopeAt(p)) + g(scopeAt(q2))) / 2) * (q2 - p);
+      }
+      const cand = f(scopeAt(0));
+      return { ok: near(cand, sum), why: `definite: ${cand} vs ${sum}` };
+    }
+    let worst = 0;
+    let used = 0;
+    for (const x of SAMPLES) {
+      const want = g(scopeAt(x));
+      const h = 1e-6;
+      const got = (f(scopeAt(x + h)) - f(scopeAt(x - h))) / (2 * h);
+      if (!Number.isFinite(want) || !Number.isFinite(got)) continue;
+      used += 1;
+      worst = Math.max(worst, Math.abs(want - got) / Math.max(1, Math.abs(want)));
+    }
+    if (used < 3) return { ok: false, why: 'evaluation failed' };
+    return { ok: worst < 5e-3, why: `residual ${worst.toExponential(2)}` };
+  }
+
+  if (kind === 'derivative') {
+    const q = latexToText(question);
+    const m = q.match(/f\s*\(\s*x\s*\)\s*=\s*([^,;]+?)(?:,|;|$|\sat\s)/);
+    if (!m) return { ok: false, why: 'no f(x)' };
+    const g = compileExpression(m[1]);
+    if (!g) return { ok: false, why: 'f(x) not an expression' };
+    let worst = 0;
+    let used = 0;
+    for (const x of SAMPLES) {
+      const h = 1e-6;
+      const want = (g(scopeAt(x + h)) - g(scopeAt(x - h))) / (2 * h);
+      const got = f(scopeAt(x));
+      if (!Number.isFinite(want) || !Number.isFinite(got)) continue;
+      used += 1;
+      worst = Math.max(worst, Math.abs(want - got) / Math.max(1, Math.abs(want)));
+    }
+    if (used < 3) return { ok: false, why: 'evaluation failed' };
+    return { ok: worst < 5e-3, why: `residual ${worst.toExponential(2)}` };
+  }
+
+
+  if (kind === 'ode') {
+    // Substitute the candidate into the ODE and check the residual is ~0 for several t.
+    const q = String(question || '').replace(/\left|\right/g, ' ');
+    const segs = q.match(/\$[^$]+\$/g) || [];
+    let eq = null;
+    for (const sg of segs) if (/y''|y'|dy\s*\/\s*dx/.test(sg)) eq = sg.replace(/\$/g, '');
+    if (!eq) return { ok: false, why: 'no ode found' };
+    const parts = eq.split('=');
+    if (parts.length !== 2) return { ok: false, why: 'ode not an equation' };
+    const plug = (str, y0, y1, y2) => latexToText(str)
+      .replace(/y''/g, '(' + y2 + ')')
+      .replace(/y'/g, '(' + y1 + ')')
+      .replace(/dy\s*\/\s*dx/g, '(' + y1 + ')')
+      .replace(/(?<![A-Za-z_])y(?![A-Za-z0-9_])/g, '(' + y0 + ')');
+    const y = f;
+    let worst = 0;
+    let used = 0;
+    for (const t of SAMPLES) {
+      const h = 1e-5;
+      const y0 = y(scopeAt(t));
+      const y1 = (y(scopeAt(t + h)) - y(scopeAt(t - h))) / (2 * h);
+      const y2 = (y(scopeAt(t + h)) - 2 * y0 + y(scopeAt(t - h))) / (h * h);
+      if (![y0, y1, y2].every(Number.isFinite)) continue;
+      const L = compileExpression(plug(parts[0], y0, y1, y2));
+      const R = compileExpression(plug(parts[1], y0, y1, y2));
+      if (!L || !R) return { ok: false, why: 'ode not an expression' };
+      const sc = scopeAt(t);
+      const lv = L(sc), rv = R(sc);
+      if (!Number.isFinite(lv) || !Number.isFinite(rv)) continue;
+      used += 1;
+      worst = Math.max(worst, Math.abs(lv - rv) / Math.max(1, Math.abs(lv), Math.abs(rv)));
+    }
+    if (!used) return { ok: false, why: 'ode evaluation failed' };
+    if (worst >= 5e-3) return { ok: false, why: `ode residual ${worst.toExponential(2)}` };
+    // A residual of zero is not enough: an initial or boundary condition in the question has to hold
+    // too, or a solution of the equation that misses the point passes as correct.
+    const conds = [...String(question || '').matchAll(/y\s*(?:''|')?\s*\(\s*(-?[\d.]+)\s*\)\s*=\s*(-?[\d.]+)/g)];
+    for (const [, at, val] of conds) {
+      const got = y(scopeAt(Number(at)));
+      if (!Number.isFinite(got)) return { ok: false, why: 'condition evaluation failed' };
+      if (Math.abs(got - Number(val)) > 1e-2 * Math.max(1, Math.abs(Number(val)))) {
+        return { ok: false, why: `condition y(${at})=${val} fails: ${got.toFixed(4)}` };
+      }
+    }
+    return { ok: true, why: `ode ok${conds.length ? ` with ${conds.length} condition(s)` : ''}` };
+  }
+
+  if (kind === 'value') {
+    const q = latexToText(question);
+    const m = q.match(/=\s*([^,;=]+)$/);
+    if (!m) return { ok: false, why: 'no expression to evaluate' };
+    const g = compileExpression(m[1]);
+    if (!g) return { ok: false, why: 'expression not evaluable' };
+    const want = g(scopeAt(1.4));
+    const got = f(scopeAt(1.4));
+    return { ok: near(want, got), why: `${got} vs ${want}` };
+  }
+
+  return { ok: false, why: `not checkable (${kind})` };
+}
+return { verifyCandidate, classify };
+})();
+
+// A decisive verdict is one where the check actually evaluated the answer and it did not match. A
+// check that could not run says nothing about the card and must never drop one.
+const VERIFY_DECISIVE = /( vs |residual|condition y\(|not stationary|said )/;
+const verifyCardAnswer = (question, candidate) => {
+  try {
+    const r = MM_VERIFIER.verifyCandidate(String(question || ''), String(candidate || ''));
+    if (!r) return { verdict: 'unchecked', why: 'no result' };
+    if (r.ok) return { verdict: 'pass', why: String(r.why || '') };
+    const why = String(r.why || '');
+    return { verdict: VERIFY_DECISIVE.test(why) ? 'fail' : 'unchecked', why };
+  } catch (e) {
+    return { verdict: 'unchecked', why: String((e && e.message) || e) };
+  }
+};
+// ==== end answer verifier ====
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -2472,6 +3110,8 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
           }
         };
         // Exactly one option must carry the stored number, or the question does not ship.
+        // How the card check went, per paper, so a run can be counted instead of guessed at.
+        const verifyCounts = { pass: 0, fail: 0, unchecked: 0 };
         const numericCardSound = (answer: string, options: string[]): boolean | null => {
           const want = numericValue(answer);
           if (want === null) return null;
@@ -2643,6 +3283,19 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
                 const sound = numericCardSound(String(row?.answer || ''), Array.isArray(q.options) ? q.options : []);
                 if (sound === false) {
                   sheetDebug.push('numeric answer not in the options: ' + String(row?.answer || '').slice(0, 40));
+                  return false;
+                }
+              }
+              // The option the writer marked correct has to survive an independent check of the
+              // question. A card that fails it is dropped like an unsound numeric one; a card the
+              // check cannot judge is kept and counted, never guessed at.
+              const marked = Number(q.correct);
+              const chosen = Array.isArray(q.options) && Number.isFinite(marked) ? String(q.options[marked] || '') : '';
+              if (chosen) {
+                const v = verifyCardAnswer(String(stored || q.question || ''), chosen);
+                verifyCounts[v.verdict] += 1;
+                if (v.verdict === 'fail') {
+                  sheetDebug.push('marked answer fails the check: ' + v.why.replace(/\s+/g, ' ').slice(0, 90));
                   return false;
                 }
               }
@@ -2890,6 +3543,7 @@ Return ONLY valid JSON matching this schema:
           count: finalQuestions.length,
           requested: want,
           shortBy: Math.max(0, want - finalQuestions.length),
+          verify: verifyCounts,
           difficulty: level,
           source,
           minutes: examMinutes,

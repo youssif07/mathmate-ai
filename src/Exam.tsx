@@ -83,7 +83,7 @@ export default function Exam({ lang, onSignIn }: { lang: 'en' | 'ar'; onSignIn?:
   // One reveal per question, closed until the student taps it, and closed again on a new paper.
   const [revealed, setRevealed] = useState<Record<number, boolean>>({});
   const [phase, setPhase] = useState<'pick' | 'writing' | 'taking' | 'grading' | 'done' | 'voided'>('pick');
-  // A paper is one long request, so the spinner sits still for up to a minute. After fifteen seconds
+  // A paper is one long request, so the spinner sits still for a minute or two when the site is busy. After fifteen seconds
   // the page says so, rather than looking dead while it waits.
   const [slowWrite, setSlowWrite] = useState(false);
   const [error, setError] = useState('');
@@ -638,7 +638,10 @@ export default function Exam({ lang, onSignIn }: { lang: 'en' | 'ar'; onSignIn?:
             <div>{t('Writing the paper from your course sheets…', 'بنجهّز الأسئلة من شيتات الكورس…')}</div>
             {slowWrite && (
               <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {t('Still writing, a paper can take up to a minute.', 'لسه بنكتب، الامتحان ممكن ياخد دقيقة.')}
+                {t(
+                  'Still writing. A paper can take a couple of minutes when the site is busy.',
+                  'لسه بنكتب. الامتحان ممكن ياخد دقيقتين لو الموقع زحمه.',
+                )}
               </div>
             )}
           </div>
