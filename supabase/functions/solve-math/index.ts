@@ -582,6 +582,52 @@ const serverHeaders = () => {
 };
 
 // The platform lets a request through with the publishable key alone, so the user is checked here.
+// The site-wide maintenance switch, read from one row in app_settings. While it is on, only the
+// owner's own accounts get past the door here: the page can hide itself, but this is the line that
+// actually refuses the work. A switch that cannot be read counts as on, so a broken read never
+// quietly opens the site.
+const maintenanceLockOn = async (): Promise<boolean> => {
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/rpc/app_maintenance',
+      { method: 'POST', headers: serverHeaders(), body: '{}' },
+      4000,
+    );
+    if (!res.ok) return true;
+    const on = await res.json().catch(() => null);
+    return on === true;
+  } catch (_e) {
+    return true;
+  }
+};
+
+// Exemption is by account, never by role name typed by a client and never by university domain.
+const isOwnerAccount = async (uid: string): Promise<boolean> => {
+  if (!uid) return false;
+  try {
+    const res = await fetchWithTimeout(
+      SUPABASE_URL_ENV + '/rest/v1/profiles?user_id=eq.' + encodeURIComponent(uid) + '&select=role',
+      { headers: serverHeaders() },
+      4000,
+    );
+    if (!res.ok) return false;
+    const rows = await res.json().catch(() => []);
+    return Boolean(rows && rows[0] && String(rows[0].role || '').toLowerCase() === 'owner');
+  } catch (_e) {
+    return false;
+  }
+};
+
+const maintenanceRefusal = () =>
+  jsonResponse(
+    {
+      error: '\u0627\u0644\u0645\u0648\u0642\u0639 \u062a\u062d\u062a \u0627\u0644\u062a\u062d\u062f\u064a\u062b\u060c \u062c\u0631\u0651\u0628 \u062a\u0627\u0646\u064a \u0628\u0639\u062f \u0634\u0648\u064a\u0629',
+      message: 'The site is under maintenance. Please try again in a little while.',
+      code: 'maintenance',
+    },
+    503,
+  );
+
 const authUser = async (token: string): Promise<{ id: string; email: string; confirmed: boolean } | null> => {
   if (!token || !ANON_KEY) return null;
   try {
@@ -2191,6 +2237,13 @@ Deno.serve(async (req) => {
       const chain = await buildProviderChain(preferredId, preferredModelId, imageOnly);
       const attempts: { provider: string; error: string }[] = [];
       const tried: string[] = [];
+      // A connection-level failure is not a busy model, it is an address that does not answer: a dead
+      // tunnel, a dropped network, a provider host that is gone. Two of those in a row at the head of
+      // the chain mean the rest will fail the same way, and walking it costs the student the whole
+      // deadline to learn what the first two lanes already said.
+      const CONNECTION_LEVEL =
+        /fetch failed|network|name or service not known|getaddrinfo|dns|connection refused|econn|error trying to connect|error sending request|socket|tls|unreachable/i;
+      let connectionFails = 0;
       const deadline = Date.now() + (opts?.budgetMs ?? CHAIN_BUDGET_MS);
       const cooldowns = await loadCooldowns();
       for (const spec of chain) {
@@ -2290,6 +2343,15 @@ Deno.serve(async (req) => {
           attempts.push({ provider: spec.label, error: message });
           await markCooldown(spec, message);
           console.error(`solve-math: ${spec.id} failed: ${message}`);
+          if (CONNECTION_LEVEL.test(message)) {
+            connectionFails += 1;
+            if (connectionFails >= 2) {
+              console.error('solve-math: first two lanes unreachable, answering busy instead of walking the chain');
+              return { text: '', parsed: null, spec: null, attempts, tried, configured: chain.length > 0, unreachable: true };
+            }
+          } else {
+            connectionFails = 0;
+          }
         }
       }
       return { text: '', parsed: null, spec: null, attempts, tried, configured: chain.length > 0 };
@@ -2359,6 +2421,9 @@ Deno.serve(async (req) => {
         for (const id of last.tried || []) retryIds.add(id);
         allAttempts.push(...last.attempts);
         if (last.parsed) return { ...last, attempts: allAttempts };
+        // Unreachable is not a bad minute: another pass would wait out the deadline to reach the same
+        // addresses again. Answer now and let the student try in a few minutes.
+        if (last.unreachable) return { ...last, attempts: allAttempts };
       }
       return { ...last, attempts: allAttempts };
     };
@@ -2381,13 +2446,15 @@ Deno.serve(async (req) => {
       );
     };
 
-    const chainError = (attempts: { provider: string; error: string }[], configured: boolean) => {
-      const labels = attempts.map((a) => a.provider).join(', ');
+    const chainError = (attempts: { provider: string; error: string }[], configured: boolean, unreachable = false) => {
       return jsonResponse(
         {
-          error: configured
+          error: unreachable
+            ? 'The site is busy right now. Try again in a few minutes.'
+            : configured
             ? 'All the free lanes are busy right now. Try again in a minute.'
             : 'No model provider is configured on the server.',
+          code: unreachable ? 'unreachable' : undefined,
           attempts,
         },
         502,
@@ -2457,7 +2524,7 @@ Student Follow-up Question: ${body.followUpQuestion}
 Respond clearly in ${body.language === 'ar' ? 'Arabic' : 'English'} using KaTeX ($...$ or $$...$$) for math.`;
 
       const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);
-      if (!res.text) return chainError(res.attempts, res.configured);
+      if (!res.text) return chainError(res.attempts, res.configured, Boolean((res as any).unreachable));
       return jsonResponse({
         reply: normalizeMathDelimiters(res.text),
         meta: { provider: res.spec!.id, model: res.spec!.model, answeredBy: res.spec!.label, attempts: res.attempts },
@@ -2498,7 +2565,7 @@ Every formula goes in its own "math" field, never inside "text". One formula per
       // jsonMode off: the Arabic answer has its own {intro,steps,closing} shape, and the
       // solution verifier would reject it for having no finalAnswer/stepByStep.
       const res = await runChain(prompt, [{ text: prompt }], false, requestedModel, false);
-      if (!res.text) return chainError(res.attempts, res.configured);
+      if (!res.text) return chainError(res.attempts, res.configured, Boolean((res as any).unreachable));
       let parsed: any = null;
       try {
         parsed = normalizeMathDelimiters(parseJsonBlock(res.text));
@@ -3541,7 +3608,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
           pool = await collect(want, source === 'courses' ? 'sheet' : null, source === 'courses' ? sheetRows : []);
         }
         // No lane answered at all, which is a busy chain rather than a bad paper.
-        if (!pool.length && lastFail) return chainError(lastFail.attempts, lastFail.configured);
+        if (!pool.length && lastFail) return chainError(lastFail.attempts, lastFail.configured, Boolean((lastFail as any).unreachable));
         const paper = { questions: pool.map((q: any, i: number) => ({ ...q, n: i + 1 })) };
         // The model has a position habit: one paper came back with the right answer first every single
         // time. The options are shuffled here, so a student cannot learn to always pick the first one.
@@ -3805,7 +3872,7 @@ Return ONLY valid JSON:
       };
       let gradeRead = await readGrade(gradePrompt);
       if (gradeRead.byN.size === 0) {
-        if (gradeRead.failed && !gradeRead.failed.text) return chainError(gradeRead.failed.attempts, gradeRead.failed.configured);
+        if (gradeRead.failed && !gradeRead.failed.text) return chainError(gradeRead.failed.attempts, gradeRead.failed.configured, Boolean((gradeRead.failed as any).unreachable));
         gradeRead = await readGrade(gradePrompt + '\n\nReturn ONLY the JSON object, no other text.');
       }
       // A grade with nothing in it is never saved: the attempt stays submitted so the student can
@@ -4113,6 +4180,12 @@ Return ONLY valid JSON:
     // 2b. Every solve is tied to a signed-in user with an allowance from the tiers table.
     const bearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
     const user = await authUser(bearer);
+    // Maintenance lock, before any allowance, any provider and any paper: while the switch is on,
+    // everyone except the owner's own accounts is refused here.
+    if (await maintenanceLockOn()) {
+      const exempt = user ? await isOwnerAccount(user.id) : false;
+      if (!exempt) return maintenanceRefusal();
+    }
     // No token at all is a guest: two free solves before an account is needed. A token the server
     // rejects is an expired session, never a guest, so it can never reset the trial.
     const isGuest = !user && !bearer;
@@ -4553,7 +4626,7 @@ ${body.question || ''}`;
     if (!parsed) {
       // Nothing was delivered, so nothing is taken from the allowance and no cooldown starts: the
       // student can ask again immediately.
-      if (!lastRes.configured) return chainError(lastRes.attempts, lastRes.configured);
+      if (!lastRes.configured) return chainError(lastRes.attempts, lastRes.configured, Boolean((lastRes as any).unreachable));
       return jsonResponse(
         {
           error:
