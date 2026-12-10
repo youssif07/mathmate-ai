@@ -80,6 +80,9 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   // One reveal per question, closed until the student taps it, and closed again on a new paper.
   const [revealed, setRevealed] = useState<Record<number, boolean>>({});
   const [phase, setPhase] = useState<'pick' | 'writing' | 'taking' | 'grading' | 'done' | 'voided'>('pick');
+  // A paper is one long request, so the spinner sits still for up to a minute. After fifteen seconds
+  // the page says so, rather than looking dead while it waits.
+  const [slowWrite, setSlowWrite] = useState(false);
   const [error, setError] = useState('');
   // The server answers in English. These are the sentences a student can actually hit, said in Arabic.
   const arError = (message: string) => {
@@ -105,6 +108,15 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   // The rules open first, and only the button inside them starts the attempt.
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rulesAr, setRulesAr] = useState(ar);
+
+  useEffect(() => {
+    if (phase !== 'writing') {
+      setSlowWrite(false);
+      return;
+    }
+    const id = window.setTimeout(() => setSlowWrite(true), 15000);
+    return () => window.clearTimeout(id);
+  }, [phase]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -583,7 +595,14 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       {phase === 'writing' && (
         <div className={card + ' flex items-center gap-3 text-sm text-slate-600 dark:text-slate-300'}>
           <Loader2 className="w-4 h-4 animate-spin" />
-          {t('Writing the paper from your course sheets…', 'بنجهّز الأسئلة من شيتات الكورس…')}
+          <div>
+            <div>{t('Writing the paper from your course sheets…', 'بنجهّز الأسئلة من شيتات الكورس…')}</div>
+            {slowWrite && (
+              <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {t('Still writing, a paper can take up to a minute.', 'لسه بنكتب، الامتحان ممكن ياخد دقيقة.')}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

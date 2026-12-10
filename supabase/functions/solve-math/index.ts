@@ -2365,6 +2365,122 @@ ${sample}
 ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
         };
 
+        // A model occasionally drops the backslash in front of a LaTeX command ("sqrt(2)" where the
+        // card needs "\sqrt{2}"), and KaTeX then prints the letters instead of the radical. Repair the
+        // unambiguous shapes here, and refuse any option still carrying a bare command name, so a
+        // broken card never reaches a student.
+        const BARE_CMDS = ['sqrt','frac','dfrac','int','sum','le','ge','ne','pi','theta','alpha','beta','lambda','mu','infty','cdot','times','partial','pm','to','in','left','right','sin','cos','tan','ln','lim'];
+        const BARE_RE = new RegExp('(^|[^\\\\A-Za-z])(' + BARE_CMDS.join('|') + ')\\s*[\\(\\{_^]');
+        const repairLatex = (input: string) => {
+          let s = String(input ?? '');
+          const B = '(?<![\\\\A-Za-z])';
+          s = s.replace(new RegExp(B + 'd?frac\\s*\\(([^()]*)\\)\\s*\\(([^()]*)\\)', 'g'), (_m: string, a: string, b: string) => '\\frac{' + a + '}{' + b + '}');
+          s = s.replace(new RegExp(B + 'd?frac\\s*\\{([^{}]*)\\}\\s*\\(([^()]*)\\)', 'g'), (_m: string, a: string, b: string) => '\\frac{' + a + '}{' + b + '}');
+          s = s.replace(new RegExp(B + 'd?frac\\s*\\(([^()]*)\\)\\s*\\{([^{}]*)\\}', 'g'), (_m: string, a: string, b: string) => '\\frac{' + a + '}{' + b + '}');
+          s = s.replace(new RegExp(B + 'sqrt\\s*\\(([^()]*)\\)', 'g'), (_m: string, a: string) => '\\sqrt{' + a + '}');
+          s = s.replace(new RegExp(B + '(sqrt|frac|dfrac|int|sum|lim|partial|infty|cdot|times|pm|le|ge|ne|theta|alpha|beta|lambda|mu|pi|to|left|right)\\s*(?=[_^{])', 'g'), (_m: string, a: string) => '\\' + a);
+          s = s.replace(new RegExp(B + '(sin|cos|tan|ln|lim|sqrt)\\b(?=\\s*[a-zA-Z(])', 'g'), (_m: string, a: string) => '\\' + a);
+          // A caret written with parentheses ("e^(2x)") renders the brackets as visible text, so the
+          // exponent is moved into braces where it belongs.
+          s = s.replace(/\^\(([^()]*)\)/g, (_m: string, a: string) => '^{' + a + '}');
+          s = s.replace(/_\(([^()]*)\)/g, (_m: string, a: string) => '_{' + a + '}');
+          return s;
+        };
+        const hasBareCmd = (input: string) => BARE_RE.test(String(input ?? ''));
+        // A card whose correct option is a number is checked without any symbol work: the stored
+        // answer is read as a number, and exactly one option must read as the same number. A paper
+        // shipped a sum whose true value was 42 with options 84, 63, 49 and 75; that class dies here.
+        const numericValue = (input: string): number | null => {
+          let s = String(input ?? '').replace(/\$/g, ' ').trim();
+          if (!s) return null;
+          s = s.replace(/\\left|\\right|\\!|\\,|\\;|\\ /g, ' ').trim();
+          // "x = 42" and "y = -3/4" carry the number on the right.
+          const eq = s.lastIndexOf('=');
+          if (eq >= 0) s = s.slice(eq + 1).trim();
+          s = s.replace(/\+\s*[cC]\s*$/, '').trim();
+          for (let i = 0; i < 6; i += 1) {
+            const before = s;
+            s = s.replace(/\\[dt]?frac\s*\{\s*(-?[\d.]+)\s*\}\s*\{\s*(-?[\d.]+)\s*\}/g,
+              (_m: string, a: string, b: string) => '(' + a + ')/(' + b + ')');
+            s = s.replace(/\\sqrt\s*\{\s*([\d.]+)\s*\}/g, (_m: string, a: string) => 'sqrt(' + a + ')');
+            if (s === before) break;
+          }
+          s = s.replace(/\\pi/g, String(Math.PI)).replace(/[{}]/g, ' ').replace(/\s+/g, ' ');
+          if (!/^[-+*/^(). \d. e]+$/i.test(s) || !/\d/.test(s)) return null;
+          const toks = s.match(/sqrt|\d+\.?\d*(?:e[-+]?\d+)?|[()+\-*/^]|\s+/gi) || [];
+          const items: string[] = [];
+          for (const t of toks) {
+            const tt = t.trim();
+            if (!tt) continue;
+            if (!/^(sqrt|\d+\.?\d*(?:e[-+]?\d+)?|[()+\-*/^])$/i.test(tt)) return null;
+            items.push(tt.toLowerCase());
+          }
+          let pos = 0;
+          const peek = () => items[pos];
+          const take = () => items[pos++];
+          const factor = (): number => {
+            const t = take();
+            if (t === undefined) throw new Error('eof');
+            if (t === '+') return factor();
+            if (t === '-') return -factor();
+            if (t === '(') {
+              const v = expr();
+              if (take() !== ')') throw new Error('paren');
+              return v;
+            }
+            if (t === 'sqrt') {
+              if (peek() !== '(') throw new Error('sqrt');
+              take();
+              const v = expr();
+              if (take() !== ')') throw new Error('sqrt');
+              return Math.sqrt(v);
+            }
+            const n = Number(t);
+            if (!Number.isFinite(n)) throw new Error('num');
+            return n;
+          };
+          const power = (): number => {
+            const base = factor();
+            if (peek() === '^') {
+              take();
+              return Math.pow(base, power());
+            }
+            return base;
+          };
+          const term = (): number => {
+            let v = power();
+            for (;;) {
+              const t = peek();
+              if (t === '*') { take(); v *= power(); } else if (t === '/') { take(); v /= power(); } else break;
+            }
+            return v;
+          };
+          const expr = (): number => {
+            let v = term();
+            for (;;) {
+              const t = peek();
+              if (t === '+') { take(); v += term(); } else if (t === '-') { take(); v -= term(); } else break;
+            }
+            return v;
+          };
+          try {
+            const v = expr();
+            if (pos !== items.length) return null;
+            return Number.isFinite(v) ? v : null;
+          } catch (_e) {
+            return null;
+          }
+        };
+        // Exactly one option must carry the stored number, or the question does not ship.
+        const numericCardSound = (answer: string, options: string[]): boolean | null => {
+          const want = numericValue(answer);
+          if (want === null) return null;
+          const hits = options.filter((o) => {
+            const v = numericValue(o);
+            return v !== null && Math.abs(v - want) <= 1e-9 * Math.max(1, Math.abs(want));
+          }).length;
+          return hits === 1;
+        };
         // One reader for both shapes a model returns: the O/C block form asked for above, and JSON from
         // a model that ignores the format. A block is only accepted when it has four distinct options
         // and a marked correct one, so a half-written question never reaches a student.
@@ -2373,14 +2489,25 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
           const blockRe = /Q\s*(\d+)\s*:\s*([\s\S]*?)(?=\n\s*O\s*1\s*:)/g;
           let bm: RegExpExecArray | null;
           while ((bm = blockRe.exec(text))) {
-            const question = String(bm[2] || '').trim();
+            const question = repairLatex(String(bm[2] || '').trim());
             const seg = text.slice(blockRe.lastIndex).split(/\n\s*Q\s*\d+\s*:/)[0];
-            const opts: string[] = [];
-            for (let i = 1; i <= 4; i++) {
-              const m = seg.match(new RegExp('(?:^|\\n)\\s*O\\s*' + i + '\\s*:\\s*([^\\n]*)'));
-              opts.push(String(m?.[1] || '').trim().slice(0, 300));
+            // A writer asked for a single question often compacts the block onto one line, so the
+            // option markers are located wherever they sit rather than at the start of a line.
+            const opts: string[] = ['', '', '', ''];
+            const marks = [...seg.matchAll(/(?:^|[\s;])O\s*([1-4])\s*[:).]\s*/g)];
+            for (let i = 0; i < marks.length; i++) {
+              const mk = marks[i];
+              const from = (mk.index || 0) + mk[0].length;
+              const to = i + 1 < marks.length ? marks[i + 1].index || seg.length : seg.length;
+              const body = seg
+                .slice(from, to)
+                .split(/\s+(?:C\s*\d*|Correct(?:\s*answer)?|T\s*\d+|TA\s*\d+|W\s*\d+|Q\s*\d+)\s*[:)]/)[0]
+                .trim()
+                .slice(0, 300);
+              const slot = Number(mk[1]) - 1;
+              if (slot >= 0 && slot < 4 && !opts[slot]) opts[slot] = repairLatex(body);
             }
-            const cm = seg.match(/(?:^|\n)\s*C\s*\d+\s*:\s*([1-4])/);
+            const cm = seg.match(/(?:^|[\s;])(?:C\s*\d*|Correct(?:\s*answer)?)\s*[:)]?\s*\**\s*([1-4])\b/);
             const tm = seg.match(/(?:^|\n)\s*T\s*\d+\s*:\s*([^\n]*)/);
             const tam = seg.match(/(?:^|\n)\s*TA\s*\d+\s*:\s*([^\n]*)/);
             const correct = Number(cm?.[1] || 0);
@@ -2389,7 +2516,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
             // never carries it: only the attempt row does.
             const stepLines: string[] = [];
             for (const wm of seg.matchAll(/(?:^|\n)\s*W\s*\d+\s*:\s*([^\n]*)/g)) {
-              const line = String(wm[1] || '').trim().slice(0, 400);
+              const line = repairLatex(String(wm[1] || '').trim().slice(0, 400));
               if (line) stepLines.push(line);
             }
             const solution = stepLines.length
@@ -2397,6 +2524,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
               : null;
             if (!question) continue;
             if (opts.some((o) => !o)) continue;
+            if (hasBareCmd(question) || opts.some(hasBareCmd)) continue;
             if (new Set(opts.map((o) => o.toLowerCase())).size < 4) continue;
             if (!(correct >= 1 && correct <= 4)) continue;
             out.push({
@@ -2419,11 +2547,11 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
           }
           return (Array.isArray(pa?.questions) ? pa.questions : [])
             .map((q: any, i: number) => {
-              const options = (Array.isArray(q?.options) ? q.options : []).map((o: any) => String(o ?? '').trim().slice(0, 300));
+              const options = (Array.isArray(q?.options) ? q.options : []).map((o: any) => repairLatex(String(o ?? '').trim().slice(0, 300)));
               const correct = Number(q?.correct);
               return {
                 n: i + 1,
-                question: String(q?.question || '').slice(0, 1200),
+                question: repairLatex(String(q?.question || '').slice(0, 1200)),
                 options,
                 correct: Number.isFinite(correct) ? correct : -1,
                 topic: String(q?.topic || 'General').slice(0, 60),
@@ -2431,7 +2559,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
                 solution: (() => {
                   const raw = Array.isArray(q?.solution?.steps) ? q.solution.steps : Array.isArray(q?.steps) ? q.steps : [];
                   const lines = raw
-                    .map((st: any) => String(typeof st === 'string' ? st : st?.text || '').trim().slice(0, 400))
+                    .map((st: any) => repairLatex(String(typeof st === 'string' ? st : st?.text || '').trim().slice(0, 400)))
                     .filter(Boolean);
                   return lines.length
                     ? { intro: '', steps: lines.slice(0, 14).map((text: string) => ({ text, math: '' })), closing: '', closingMath: '' }
@@ -2439,7 +2567,7 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
                 })(),
               };
             })
-            .filter((q: any) => q.question && q.options.length === 4 && q.options.every(Boolean) && q.correct >= 0 && q.correct <= 3)
+            .filter((q: any) => q.question && q.options.length === 4 && q.options.every(Boolean) && q.correct >= 0 && q.correct <= 3 && !hasBareCmd(q.question) && !q.options.some(hasBareCmd))
             .slice(0, limit);
         };
 
@@ -2461,12 +2589,107 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
         // chain must end in a refusal rather than in a page that waits forever.
         let pool: any[] = [];
         let lastFail: any = null;
+        // Heads of the replies that produced no usable block, so a short paper can say why.
+        const sheetDebug: string[] = [];
         const writeStarted = Date.now();
-        const WRITE_BUDGET_MS = 95000;
+        const WRITE_BUDGET_MS = 120000;
         // Collect up to `target` questions of one kind, asking again for just the missing ones when a
         // reply comes back short. A copied question takes the student's own wording verbatim, whatever
         // the writer sent back, so a paraphrase can never reach the paper.
+        // A writer that is handed a whole paper can answer the questions in its own order, and the
+        // stored question text is forced onto whatever block comes back in that position, so a card
+        // ends up carrying another question's options. One question per call removes the position:
+        // there is nothing to rotate against. A block that does not echo its own question closely
+        // enough is dropped, never shuffled.
+        const echoTokens = (input: string) => String(input ?? '')
+          .toLowerCase()
+          .replace(/\\[a-zA-Z]+/g, ' ')
+          .replace(/[^a-z0-9]+/g, ' ')
+          .split(' ')
+          .filter((w) => w.length > 1);
+        const fitsQuestion = (stored: string, echoed: string) => {
+          const want = echoTokens(stored);
+          const gotW = echoTokens(echoed);
+          if (!gotW.length) return true; // the writer sent options only; nothing to contradict
+          if (want.length < 4) return true;
+          const set = new Set(gotW);
+          const hit = want.filter((w) => set.has(w)).length;
+          // One question per call already makes a rotation impossible, so this only rejects a reply
+          // that shares nothing at all with the question it was given.
+          return hit > 0;
+        };
+
         const collect = async (target: number, kind: 'copy' | 'new' | 'sheet' | null, rows: any[]): Promise<any[]> => {
+          // One question per call, for the two sources whose wording is the stored row's own.
+          // A lane that returns nothing costs one question, never the paper: three attempts with a
+          // short backoff, then a second writer with a tighter instruction, then that question is
+          // skipped and the paper is topped up from the rest of the pool.
+          if (kind === 'sheet' || kind === 'copy') {
+            const got: any[] = [];
+            const tried = new Set<number>();
+            const askRow = async (row: any, compact: boolean) => {
+              const left = WRITE_BUDGET_MS - (Date.now() - writeStarted);
+              if (left < 9000) return null;
+              const out = await writePaper(compact, 1, Math.max(8000, Math.min(left - 4000, CHAIN_BUDGET_MS)), kind, [row]);
+              if (out.failed) lastFail = out.failed;
+              const q: any = out.questions[0];
+              if (!q) sheetDebug.push(String(out.text || 'EMPTY REPLY').replace(/\s+/g, ' ').slice(0, 160));
+              return q || null;
+            };
+            const keep = (row: any, q: any) => {
+              const stored = String(row?.question || '').trim();
+              if (stored && !fitsQuestion(stored, String(q.question || ''))) return false;
+              if (kind === 'sheet') {
+                const sound = numericCardSound(String(row?.answer || ''), Array.isArray(q.options) ? q.options : []);
+                if (sound === false) {
+                  sheetDebug.push('numeric answer not in the options: ' + String(row?.answer || '').slice(0, 40));
+                  return false;
+                }
+              }
+              if (stored) q.question = stored.slice(0, 1200);
+              if (kind === 'sheet') {
+                q.figure = row?.figure_path ? String(row.figure_path) : null;
+                q.storedAnswer = row?.answer ? String(row.answer) : '';
+              }
+              return true;
+            };
+            // Three questions are written at once so a paper takes about two slow calls rather than
+            // five, with the same retry ladder behind each one.
+            let rowIdx = 0;
+            const nextRow = () => {
+              while (rowIdx < rows.length) {
+                const i = rowIdx++;
+                if (tried.has(i)) continue;
+                tried.add(i);
+                return i;
+              }
+              return -1;
+            };
+            const pass = async (limit: number) => {
+              const worker = async () => {
+                for (;;) {
+                  if (got.length >= limit) return;
+                  const i = nextRow();
+                  if (i < 0) return;
+                  const row = rows[i];
+                  let q: any = null;
+                  for (let attempt = 0; attempt < 3 && !q; attempt += 1) {
+                    if (attempt) await sleepMs(600 * attempt);
+                    q = await askRow(row, false);
+                  }
+                  if (!q) q = await askRow(row, true);
+                  if (!q) continue;
+                  if (!keep(row, q)) continue;
+                  got.push(q);
+                }
+              };
+              await Promise.all([worker(), worker(), worker()]);
+            };
+            await pass(target);
+            // Anything the first pass could not fill comes from the rows it has not tried yet.
+            if (got.length < target) await pass(target);
+            return got.slice(0, target);
+          }
           const got: any[] = [];
           let round = 0;
           while (got.length < target && round < 4) {
@@ -2532,7 +2755,11 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
         // asked for, or for nothing at all.
         if (questions.length < want) {
           return jsonResponse(
-            { error: 'The exam could not be written in time. Nothing was charged. Try again in a moment.', code: 'exam_no_questions' },
+            {
+              error: 'The exam could not be written in time. Nothing was charged. Try again in a moment.',
+              code: 'exam_no_questions',
+              detail: sheetDebug.slice(0, 3).join(' || ') || undefined,
+            },
             502,
           );
         }
@@ -2540,7 +2767,15 @@ ${n === 1 ? '' : '... and so on up to Q' + n + '.'}`;
         // model does not land on the option it marked is dropped rather than sold. One paper shipped a
         // numeric question whose true answer was in none of the options. If this check fails for any
         // reason the paper is served exactly as written: a broken check must never cost an exam.
-        let finalQuestions = questions;
+        // Two options that differ only in spacing, braces or a backslash read as the same answer on
+        // the card, so a question carrying a pair like that is dropped rather than shipped.
+        const optionKey = (o: any) =>
+          String(o ?? '').toLowerCase().replace(/\\/g, '').replace(/[\s{}^_]/g, '');
+        const distinctOptions = (q: any) => {
+          const keys = (Array.isArray(q?.options) ? q.options : []).map(optionKey);
+          return keys.length === 4 && keys.every(Boolean) && new Set(keys).size === 4;
+        };
+        let finalQuestions = questions.filter(distinctOptions).map((q: any, i: number) => ({ ...q, n: i + 1 }));
         try {
           const checkPrompt = `You are checking a multiple-choice paper before a student sees it. Solve each question yourself, from the question text and the options, and ignore any answer marked elsewhere.
 
@@ -2653,6 +2888,8 @@ Return ONLY valid JSON matching this schema:
           balance: created.balance,
           passEndsAt,
           count: finalQuestions.length,
+          requested: want,
+          shortBy: Math.max(0, want - finalQuestions.length),
           difficulty: level,
           source,
           minutes: examMinutes,
