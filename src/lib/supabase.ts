@@ -13,6 +13,30 @@ export const INITIAL_HASH = typeof window === 'undefined' ? '' : String(window.l
 // One sentence the app shows when the session cannot be recovered.
 export const SESSION_EXPIRED_MESSAGE = 'Your session expired. Please sign in again.';
 
+/**
+ * The session the auth client has already saved in this browser, read straight out of storage.
+ * getSession() can come back empty while a perfectly good session sits there (a second tab that
+ * took the auth lock, or a refresh that landed mid-boot). Reading it here lets the app adopt it
+ * instead of falling through to the guest screen.
+ */
+export const readStoredAuthSession = (): { access_token: string; refresh_token: string } | null => {
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i) || '';
+      if (!/^sb-.*-auth-token$/.test(key)) continue;
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.access_token === 'string' && typeof parsed.refresh_token === 'string') {
+        return { access_token: parsed.access_token, refresh_token: parsed.refresh_token };
+      }
+    }
+  } catch (_e) {
+    // storage blocked or the value is not ours: no session to adopt
+  }
+  return null;
+};
+
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;

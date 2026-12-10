@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { supabase, isSupabaseConfigured, INITIAL_HASH } from './lib/supabase';
+import { supabase, isSupabaseConfigured, INITIAL_HASH, readStoredAuthSession } from './lib/supabase';
 import { AlertCircle, Loader2, LogOut, Mail, Lock, Sigma, User } from 'lucide-react';
 import { CREDIT, CREDIT_SHORT } from './credit';
 
@@ -74,10 +74,22 @@ export default function AuthGate({ children }: AuthGateProps) {
       setChecking(false);
       return;
     }
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
+    // A session that is already saved in this browser must come back. getSession() can return
+    // empty while the token is still in storage, so adopt the stored session before falling back
+    // to the guest screen: a reload should never drop a signed-in account into guest mode.
+    (async () => {
+      const { data } = await supabase!.auth.getSession();
+      let restored = data.session ?? null;
+      if (!restored) {
+        const stored = readStoredAuthSession();
+        if (stored) {
+          const { data: adopted } = await supabase!.auth.setSession(stored);
+          restored = adopted.session ?? null;
+        }
+      }
+      setSession(restored);
       setChecking(false);
-    });
+    })();
     try {
       const flagged = sessionStorage.getItem('mathmate_auth_notice');
       if (flagged) {
@@ -95,7 +107,10 @@ export default function AuthGate({ children }: AuthGateProps) {
   useEffect(() => {
     let cancelled = false;
     if (!supabase || !session?.user?.id) {
+      // No session is a guest, and a guest is ready: leaving this false left a guest staring at
+      // "Loading..." forever instead of the solver.
       setRole('student');
+      setRoleReady(true);
       return;
     }
     // On a fresh reload the session token may still be settling, so a profile read can come back
