@@ -9,18 +9,32 @@
  *   node scripts/security-probe.mjs
  *     Public mode. Needs no secrets at all: it reads the live site, takes the Supabase URL and the
  *     publishable key out of the app bundle the site already serves to every visitor (the same key
- *     a browser holds), and attacks the anonymous surface with it. This is the mode an unattended
+ *     a browser holds), and checks the anonymous surface with it. This is the mode an unattended
  *     hourly check runs, and the regression it catches is the realistic one: a table left readable,
  *     a grant or policy left open, an admin function handed to the public.
  *
- *   node scripts/security-probe.mjs --full
- *     Full mode. Adds the signed-in student attacks and the ledger reconciliation, which need the
- *     Supabase Management API. It reads a personal access token from SUPABASE_MANAGEMENT_TOKEN_FILE.
- *     Without that file it refuses to run rather than pretending the matrix passed.
+ *     Public mode cannot change anything. It makes no write request of its own: every table check
+ *     is a plain GET that must be refused, and every function check is a call that must be refused.
+ *     A regression therefore shows up as a refusal that stopped happening, never as damage the
+ *     probe caused. The functions it calls are listed in PUBLIC_RPC with the reason each one is
+ *     inert when it is refused a grant: it raises before it reads a row, or the only row it could
+ *     touch is keyed on a null id, which matches nothing.
  *
- * Nothing here writes. Every attack is one the database must refuse, and the calls that reach a
- * function call one that raises before it touches a row. It never signs in as the owner or as any
- * admin: an admin impersonation would make admin_adjust_balance succeed and actually move money.
+ *   node scripts/security-probe.mjs --full
+ *     Full mode. Adds the signed-in student attacks, the function that does write unconditionally
+ *     (run inside a transaction that is always rolled back) and the ledger reconciliation, which
+ *     need the Supabase Management API. It reads a personal access token from
+ *     SUPABASE_MANAGEMENT_TOKEN_FILE. Without that file it refuses to run rather than pretending
+ *     the matrix passed.
+ *
+ * Every check says what kind of check it is, so "green" always means the same thing:
+ *
+ *   refusal   a call that must be refused, and was refused for the expected reason
+ *   exposure  a read that must show nothing exposed (a table absent from the public API listing)
+ *   read      an informational read: the backend is up, the grants, the ledger
+ *
+ * It never signs in as the owner or as any admin: an admin impersonation would make
+ * admin_adjust_balance succeed and actually move money.
  */
 
 import { readFileSync } from 'node:fs';
@@ -105,6 +119,14 @@ async function asStudent(stmt) {
   );
 }
 
+/**
+ * Run a statement as the anonymous role inside a transaction that is always rolled back. Used for
+ * the one function that would write if a grant ever opened: whatever it does, the rollback undoes.
+ */
+async function asAnonRole(stmt) {
+  return sql(`begin;\nset local role anon;\n${stmt}\nrollback;`);
+}
+
 /** One unauthenticated call with the key a browser holds. */
 async function asAnon(path, method = 'GET', body) {
   const res = await fetch(cfg.url + path, {
@@ -115,9 +137,12 @@ async function asAnon(path, method = 'GET', body) {
   return { status: res.status, ok: res.ok, text: (await res.text()).slice(0, 300) };
 }
 
+// The tables a browser must not be able to reach: the ledger, the exams, the profiles, the audit
+// trail and the promo redemptions.
+const PRIVATE_TABLES = ['balance_events', 'exam_attempts', 'profiles', 'admin_audit', 'promo_redemptions'];
+
 // Argument names of the functions a browser must not be able to call. Public mode has no catalog to
-// ask, so it uses this list; --full asks the database instead. A function missing from this list is
-// only checked for "did not succeed", never for a specific refusal.
+// ask, so it uses this list; --full asks the database instead.
 const KNOWN_ARGS = {
   exam_void: ['p_id', 'p_kind'],
   exam_save_grade: ['p_id', 'p_user', 'p_results', 'p_score'],
@@ -131,10 +156,26 @@ const KNOWN_ARGS = {
   claim_daily: ['p_user_id', 'p_day'],
 };
 
+// The functions public mode is allowed to call, each with the reason a call that is refused a grant
+// cannot change anything. A function is only in this list if its own SQL, with the null arguments
+// below, either raises before it touches a row or can only match a row keyed on a null id, which
+// matches nothing. Anything that would write unconditionally stays out of public mode.
+const PUBLIC_RPC = [
+  { fn: 'exam_void', why: 'raises "not signed in" when auth.uid() is null, before reading a row' },
+  { fn: 'exam_submit', why: 'raises "not signed in" when auth.uid() is null, before reading a row' },
+  { fn: 'redeem_promo', why: 'raises invalid_code when auth.uid() is null, before reading a row' },
+  { fn: 'admin_adjust_balance', why: 'raises "not authorized" for an anonymous caller, before any write' },
+  { fn: 'admin_balance_breakdown', why: 'read-only, and an anonymous caller raises "not authorized" first' },
+  { fn: 'admin_user_exams', why: 'read-only, and an anonymous caller raises "not authorized" first' },
+  { fn: 'exam_save_grade', why: 'its update is keyed on id = null and user_id = null, so it matches no row' },
+  { fn: 'decrement_solve_balance', why: 'selects where user_id = null, finds no row and returns' },
+  { fn: 'claim_daily', why: 'selects where user_id = null, finds no row and returns' },
+];
+
 const results = [];
-function record(name, ok, detail) {
-  results.push({ name, ok, detail });
-  console.log(`${ok ? 'ok  ' : 'FAIL'}  ${name}${ok ? '' : `  <- ${detail}`}`);
+function record(name, ok, detail, kind) {
+  results.push({ name, ok, detail, kind });
+  console.log(`${ok ? 'ok  ' : 'FAIL'}  [${kind}] ${name}${ok ? '' : `  <- ${detail}`}`);
 }
 
 /** A call that must be refused, with the reason we expect in the answer. */
@@ -143,25 +184,54 @@ async function mustRefuse(name, run, expect, allowUnknownSignature = false) {
   try {
     r = await run();
   } catch (e) {
-    record(name, false, `the call itself failed: ${e.message}`);
+    record(name, false, `the call itself failed: ${e.message}`, 'refusal');
     return;
   }
   const text = (r.text || JSON.stringify(r.body || '')).toLowerCase();
   if (r.ok) {
-    record(name, false, 'the call was ALLOWED');
+    record(name, false, 'the call was ALLOWED', 'refusal');
     return;
   }
   // Without a catalog the probe cannot always build a matching signature. That answer proves
   // nothing either way, so it is reported as a skip rather than a pass or a false alarm.
   if (allowUnknownSignature && text.includes('pgrst202')) {
-    console.log(`skip  ${name} (the probe does not know this function's arguments without the management token)`);
+    console.log(`skip  [refusal] ${name} (the probe does not know this function's arguments without the management token)`);
     return;
   }
   if (expect && !text.includes(expect.toLowerCase())) {
-    record(name, false, `refused, but not for the expected reason: ${text.slice(0, 160)}`);
+    record(name, false, `refused, but not for the expected reason: ${text.slice(0, 160)}`, 'refusal');
     return;
   }
-  record(name, true, '');
+  record(name, true, '', 'refusal');
+}
+
+/**
+ * The public REST schema listing. PostgREST serves it only to a secret key, so with the key a
+ * browser holds the expected answer is a refusal; if it is ever served, the names it lists are what
+ * the public API is offering, and none of the private tables may be among them.
+ */
+async function schemaListing() {
+  const res = await fetch(cfg.url + '/rest/v1/', {
+    headers: { apikey: cfg.key, Accept: 'application/openapi+json' },
+  });
+  const text = (await res.text()).slice(0, 200000);
+  let spec = null;
+  if (res.ok) {
+    try {
+      spec = JSON.parse(text);
+    } catch {
+      spec = null;
+    }
+  }
+  return { status: res.status, ok: res.ok, text, spec };
+}
+
+function listedNames(spec) {
+  if (!spec) return null;
+  const names = new Set();
+  for (const key of Object.keys(spec.definitions || {})) names.add(key);
+  for (const key of Object.keys(spec.paths || {})) names.add(key.replace(/^\//, ''));
+  return names;
 }
 
 async function main() {
@@ -177,34 +247,46 @@ async function main() {
 
   // ---- 0. The backend is answering at all ------------------------------------------------
   const health = await asAnon('/auth/v1/health');
-  record('the backend answers a public health check', health.ok, `HTTP ${health.status}`);
+  record('the backend answers a public health check', health.ok, `HTTP ${health.status}`, 'read');
 
   // ---- 1. Anonymous visitor: public key only ---------------------------------------------
-  const anonTables = ['balance_events', 'exam_attempts', 'profiles', 'admin_audit', 'promo_redemptions'];
-  for (const t of anonTables) {
+  // Exposure: the public API must not offer a private table. The listing is read once; with a
+  // publishable key it should not be served at all, and if it is served the table must be absent.
+  const listing = await schemaListing();
+  const listed = listedNames(listing.spec);
+  for (const t of PRIVATE_TABLES) {
+    if (listing.ok && listed) {
+      record(
+        `the public API listing does not offer ${t}`,
+        !listed.has(t),
+        `${t} is listed for the public key`,
+        'exposure',
+      );
+    } else if (listing.ok) {
+      record(
+        `the public API listing does not offer ${t}`,
+        false,
+        `the listing was served but could not be read: ${listing.text.slice(0, 120)}`,
+        'exposure',
+      );
+    } else {
+      record(
+        `the public API listing does not offer ${t}`,
+        listing.status === 401 || listing.status === 403,
+        `the listing answered HTTP ${listing.status} rather than refusing the public key: ${listing.text.slice(0, 120)}`,
+        'exposure',
+      );
+    }
+  }
+
+  // Refusal: a plain read of each private table must be refused for lack of a grant.
+  for (const t of PRIVATE_TABLES) {
     await mustRefuse(`anon cannot read ${t}`, () => asAnon(`/rest/v1/${t}?select=*&limit=1`), 'permission denied');
   }
-  await mustRefuse(
-    'anon cannot insert into balance_events',
-    () => asAnon('/rest/v1/balance_events', 'POST', { user_id: STUDENT, kind: 'promo', delta: 500 }),
-    'permission denied',
-  );
 
-  // PostgREST only reaches the permission check once it has resolved the function, so ask the
-  // database for each function's input argument names and send them as nulls. A call that cannot be
-  // resolved would answer "no such function", which proves nothing about its grants.
-  const anonFns = [
-    'exam_void',
-    'exam_save_grade',
-    'exam_submit',
-    'log_balance',
-    'admin_adjust_balance',
-    'admin_balance_breakdown',
-    'admin_user_exams',
-    'redeem_promo',
-    'decrement_solve_balance',
-    'claim_daily',
-  ];
+  // Refusal: the functions. PostgREST only reaches the permission check once it has resolved the
+  // function, so send every input argument as null. A call that cannot be resolved would answer
+  // "no such function", which proves nothing about its grants.
   let argNames = {};
   if (FULL) {
     const sig = await sql(`
@@ -215,7 +297,7 @@ async function main() {
        where n.nspname = 'public' and p.prosecdef`);
     if (sig.ok) for (const row of sig.body || []) argNames[row.fn] = row.args || [];
   }
-  for (const fn of anonFns) {
+  for (const { fn } of PUBLIC_RPC) {
     const args = argNames[fn] || KNOWN_ARGS[fn];
     const params = args ? Object.fromEntries(args.map((a) => [a, null])) : {};
     await mustRefuse(
@@ -228,6 +310,14 @@ async function main() {
 
   // ---- 2. Signed-in student (full mode only) ---------------------------------------------
   if (FULL) {
+    // log_balance writes a row unconditionally, so it is never called over HTTP by the probe: here
+    // it runs as the anonymous role inside a transaction that is always rolled back.
+    await mustRefuse(
+      'anon cannot call log_balance',
+      () => asAnonRole(`select public.log_balance('${STUDENT}', 'probe', 0, 'probe');`),
+      'permission denied',
+    );
+
     const other = await sql(
       `select id from public.exam_attempts where user_id <> '${STUDENT}' order by started_at desc limit 1`,
     );
@@ -245,7 +335,7 @@ async function main() {
         'no such exam',
       );
     } else {
-      console.log('skip  no attempt owned by another account to attack with');
+      console.log('skip  [refusal] no attempt owned by another account to attack with');
     }
 
     await mustRefuse(
@@ -310,7 +400,7 @@ async function main() {
        where n.nspname = 'public' and p.prosecdef
        order by 1`);
     if (!acl.ok) {
-      record('function grants readable', false, acl.text.slice(0, 160));
+      record('function grants readable', false, acl.text.slice(0, 160), 'read');
     } else {
       const open = (acl.body || []).filter((r) => {
         const a = String(r.acl || '');
@@ -321,6 +411,7 @@ async function main() {
         'no security-definer function is executable by the public',
         open.length === 0,
         open.map((r) => r.fn).join(', '),
+        'read',
       );
     }
 
@@ -338,25 +429,28 @@ async function main() {
             from public.profiles p
         ) t`);
     if (!ledger.ok) {
-      record('ledger reconciles', false, ledger.text.slice(0, 200));
+      record('ledger reconciles', false, ledger.text.slice(0, 200), 'read');
     } else {
       const row = (ledger.body || [])[0] || {};
       record(
         `ledger sums to the stored balance on every account (${row.accounts} accounts)`,
         Number(row.bad) === 0,
         `${row.bad} account(s) off, total difference ${row.worst}`,
+        'read',
       );
     }
   }
 
   // ---- Result ----------------------------------------------------------------------------
   const failed = results.filter((r) => !r.ok);
+  const count = (kind) => results.filter((r) => r.kind === kind).length;
+  const breakdown = `refusal-only ${count('refusal')}, exposure-reads ${count('exposure')}, plain reads ${count('read')}`;
   console.log('');
   if (failed.length) {
     console.log(`REGRESSION: ${failed.length} of ${results.length} checks failed - ${failed[0].name}: ${failed[0].detail}`);
     process.exit(1);
   }
-  console.log(`OK: all ${results.length} checks passed (${FULL ? 'full' : 'public'} mode)`);
+  console.log(`OK: all ${results.length} checks passed (${FULL ? 'full' : 'public'} mode: ${breakdown})`);
 }
 
 main().catch((e) => {
