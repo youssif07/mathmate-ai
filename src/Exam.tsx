@@ -61,7 +61,7 @@ const EXAM_START_TIMEOUT_MARKER = 'exam_start_timeout';
  * can be taken. The countdown is drawn from the server's expiry time, never from a local start, so
  * refreshing the page cannot buy extra minutes.
  */
-export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
+export default function Exam({ lang, onSignIn }: { lang: 'en' | 'ar'; onSignIn?: () => void }) {
   const ar = lang === 'ar';
   const db = supabase as NonNullable<typeof supabase>;
   const t = (en: string, arText: string) => (ar ? arText : en);
@@ -73,6 +73,9 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   const [level, setLevel] = useState<Level>('mixed');
   const [customText, setCustomText] = useState('');
   const [historyCount, setHistoryCount] = useState<number | null>(null);
+  // Whether anybody is signed in. A visitor on the free trial can open this page, and none of the
+  // questions it asks the server are theirs to ask.
+  const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [myUniName, setMyUniName] = useState('');
   const [paper, setPaper] = useState<Paper | null>(null);
   const [answers, setAnswers] = useState<Record<number, string>>({});
@@ -119,8 +122,17 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
   }, [phase]);
 
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase) {
+      setSignedIn(false);
+      return;
+    }
     (async () => {
+      // Ask the session first, and make no request at all without one: a trial visitor has no profile,
+      // no courses and no history, so asking would only earn a refusal from the database.
+      const { data: sessData } = await supabase.auth.getSession();
+      const hasSession = Boolean(sessData?.session);
+      setSignedIn(hasSession);
+      if (!hasSession) return;
       const [courseRes, meRes] = await Promise.all([
         db.from('courses').select('id, code, name, university_id').order('code', { ascending: true }),
         db.from('profiles').select('role, university_id').maybeSingle(),
@@ -205,16 +217,22 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
       key: 'history',
       en: 'My solved questions',
       ar: 'أسئلتي اللي حلّيتها',
-      hintEn: historyCount === null
-        ? 'Checking your history…'
-        : historyCount > 0
-          ? `Built from the ${historyCount} question${historyCount === 1 ? '' : 's'} you already solved`
-          : 'You have not solved any question yet, so there is nothing to build from',
-      hintAr: historyCount === null
-        ? 'بنتشيّك على تاريخك…'
-        : historyCount > 0
-          ? `من ${historyCount} سؤال حليتهم قبل كده`
-          : 'لسه محلّتش أي سؤال، فمفيش حاجة نبني منها',
+      hintEn:
+        signedIn === false
+          ? 'Sign in to build a paper from your solved questions'
+          : historyCount === null
+            ? 'Checking your history…'
+            : historyCount > 0
+              ? `Built from the ${historyCount} question${historyCount === 1 ? '' : 's'} you already solved`
+              : 'You have not solved any question yet, so there is nothing to build from',
+      hintAr:
+        signedIn === false
+          ? 'سجّل الدخول عشان تبني امتحان من أسئلتك اللي حلّيتها'
+          : historyCount === null
+            ? 'بنتشيّك على تاريخك…'
+            : historyCount > 0
+              ? `من ${historyCount} سؤال حليتهم قبل كده`
+              : 'لسه محلّتش أي سؤال، فمفيش حاجة نبني منها',
       disabled: !historyReady,
     },
     {
@@ -415,6 +433,7 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
           lang={lang}
           courses={courses.map((c) => ({ id: c.id, code: c.code, name: c.name }))}
           onActiveChange={setPassLive}
+          onSignIn={onSignIn}
         />
       </aside>
       <div className="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
@@ -580,14 +599,34 @@ export default function Exam({ lang }: { lang: 'en' | 'ar' }) {
                     `${count} سؤال · حوالي ${examMinutes} دقيقة · ${count} حل من رصيدك`,
                   )}
             </p>
-            <button
-              onClick={() => setRulesOpen(true)}
-              disabled={!canStart}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
-            >
-              {t('Start the exam', 'ابدأ الامتحان')}
-              <ArrowRight className="w-4 h-4 rtl:rotate-180" />
-            </button>
+            {signedIn === false ? (
+              <div className="text-xs text-slate-500 dark:text-slate-400 sm:text-right">
+                <p>
+                  {t(
+                    'A paper needs an account. The free trial covers the solver, not exams.',
+                    'الامتحان محتاج حساب. التجربة المجانية للسولفر مش للامتحانات.',
+                  )}
+                </p>
+                {onSignIn && (
+                  <button
+                    onClick={onSignIn}
+                    className="mt-2 w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white"
+                  >
+                    {t('Sign in or create an account', 'سجّل الدخول أو اعمل حساب')}
+                    <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button
+                onClick={() => setRulesOpen(true)}
+                disabled={!canStart}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {t('Start the exam', 'ابدأ الامتحان')}
+                <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+              </button>
+            )}
           </div>
         </div>
       )}

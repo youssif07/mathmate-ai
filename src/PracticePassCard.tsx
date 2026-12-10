@@ -57,10 +57,12 @@ export default function PracticePassCard({
   lang,
   courses,
   onActiveChange,
+  onSignIn,
 }: {
   lang: 'en' | 'ar';
   courses: { id: string; code: string; name: string }[];
   onActiveChange?: (live: boolean) => void;
+  onSignIn?: () => void;
 }) {
   const ar = lang === 'ar';
   const t = (en: string, a: string) => (ar ? a : en);
@@ -76,14 +78,42 @@ export default function PracticePassCard({
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now());
   const [confirmStop, setConfirmStop] = useState(false);
+  // A visitor on the free trial can reach this page. Practice time is a per-student thing, so without
+  // a session there is nothing to ask the server and nothing to show but the way in.
+  const [hasSession, setHasSession] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!supabase) {
+      setHasSession(false);
+      return;
+    }
+    (async () => {
+      const { data } = await supabase.auth.getSession();
+      setHasSession(Boolean(data?.session));
+    })();
+  }, []);
+
+  // The server's own words are not a sentence a student can act on when the cause is a permission or
+  // a stale session. Those become one plain line; every other message here is already written for people.
+  const soft = (message: string) =>
+    /permission denied|row-level security|jwt|not authenticated|invalid claim|does not exist/i.test(message)
+      ? t(
+          'Practice time is not available here right now. Refresh the page, and if it still says that, sign in again.',
+          'وقت التدريب مش متاح دلوقتي. اعمل ريفريش، ولو فضل بيقول كده سجّل الدخول تاني.',
+        )
+      : message;
 
   const load = useCallback(async () => {
-    if (!supabase) return;
+    if (!supabase || hasSession === null) return;
+    if (!hasSession) {
+      setLoaded(true);
+      return;
+    }
     const r = await db.rpc('my_practice_pass');
-    if (r.error) setError(r.error.message);
+    if (r.error) setError(soft(r.error.message));
     else setPass(((r.data || []) as PracticePass[])[0] || null);
     setLoaded(true);
-  }, [db]);
+  }, [db, hasSession]);
 
   useEffect(() => {
     void load();
@@ -141,7 +171,7 @@ export default function PracticePassCard({
       p_note: note.trim() || null,
       p_course: courseId || null,
     });
-    if (r.error) setError(r.error.message);
+    if (r.error) setError(soft(r.error.message));
     else {
       setNote('');
       setCustom('');
@@ -157,7 +187,7 @@ export default function PracticePassCard({
     setBusy(true);
     setError('');
     const r = await db.rpc('cancel_practice_pass', { p_id: pass.id, p_note: null });
-    if (r.error) setError(r.error.message);
+    if (r.error) setError(soft(r.error.message));
     else await load();
     setBusy(false);
   };
@@ -166,6 +196,31 @@ export default function PracticePassCard({
   const label = 'block text-xs font-semibold mb-1.5';
   const input =
     'w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
+
+  if (hasSession === false) {
+    return (
+      <div className={card + ' border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'}>
+        <div className="flex items-center gap-2 mb-1">
+          <Clock className="w-4 h-4 text-slate-500" />
+          <h3 className="text-sm font-bold">{t('Practice time', 'وقت التدريب')}</h3>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          {t(
+            'Sign in to ask for practice time. While a pass runs, the exams you start cost no solves.',
+            'سجّل الدخول عشان تطلب وقت تدريب. ولما التصريح يشتغل، الامتحانات اللي تبدأها مش بتكلّف حلول.',
+          )}
+        </p>
+        {onSignIn && (
+          <button
+            onClick={onSignIn}
+            className="mt-3 w-full rounded-xl bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+          >
+            {t('Sign in or create an account', 'سجّل الدخول أو اعمل حساب')}
+          </button>
+        )}
+      </div>
+    );
+  }
 
   if (!loaded) {
     return (

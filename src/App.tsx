@@ -2928,7 +2928,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
 
         {activeTab === 'exam' && (
           <Suspense fallback={null}>
-            <Exam lang={lang} />
+            <Exam lang={lang} onSignIn={isGuest ? onSignOut : undefined} />
           </Suspense>
         )}
 
