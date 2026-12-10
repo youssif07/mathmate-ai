@@ -16,42 +16,38 @@ import AuthGate from './AuthGate';
  * While the lock is on, everyone else gets one screen: the maintenance page. There is no sign-in
  * form on it. The owner, signed out, can still reach the ordinary sign-in screen through the small
  * staff line, and comes straight into the app once he is in.
+ *
+ * This gate never reads the session itself. It asks the server one question and listens to the
+ * auth events, so it cannot race the sign-in screen's own session restore.
  */
 export default function MaintenanceGate({ children }: { children: React.ReactNode }) {
   // checked=false renders a neutral loader, so a locked site never flashes the app first.
-  const [state, setState] = useState<{ checked: boolean; locked: boolean; signedIn: boolean }>({
-    checked: false,
-    locked: false,
-    signedIn: false,
-  });
+  const [checked, setChecked] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
   const [staffSignIn, setStaffSignIn] = useState(false);
 
   const check = useCallback(async () => {
-    setState((s) => ({ ...s, checked: false }));
     if (!supabase) {
       // No backend configured: nothing to enforce here, and the app itself is unusable anyway.
-      setState({ checked: true, locked: false, signedIn: false });
+      setChecked(true);
+      setLocked(false);
       return;
     }
-    let signedIn = false;
-    try {
-      const { data: session } = await supabase.auth.getSession();
-      signedIn = Boolean(session?.session?.user);
-    } catch (_e) {
-      signedIn = false;
-    }
+    setChecked(false);
     try {
       const { data, error } = await supabase.rpc('app_access_state');
       if (error) {
         // A read that fails is not a reason to lock people out of a working site; the server-side
         // lock still refuses every solve and every shared link.
-        setState({ checked: true, locked: false, signedIn });
-        return;
+        setLocked(false);
+      } else {
+        setLocked(Boolean(data?.maintenance) && !Boolean(data?.exempt));
       }
-      setState({ checked: true, locked: Boolean(data?.maintenance) && !Boolean(data?.exempt), signedIn });
     } catch (_e) {
-      setState({ checked: true, locked: false, signedIn });
+      setLocked(false);
     }
+    setChecked(true);
   }, []);
 
   useEffect(() => {
@@ -59,13 +55,14 @@ export default function MaintenanceGate({ children }: { children: React.ReactNod
     if (!supabase) return;
     // Signing in or out changes the answer (the owner comes in, everyone else is sent back out).
     // A token refresh does not, so only these two events re-ask.
-    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      setSignedIn(Boolean(session?.user));
       if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') void check();
     });
     return () => sub.subscription.unsubscribe();
   }, [check]);
 
-  if (!state.checked) {
+  if (!checked) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
         <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
@@ -73,12 +70,10 @@ export default function MaintenanceGate({ children }: { children: React.ReactNod
     );
   }
 
-  if (state.locked) {
+  if (locked) {
     // The sign-in screen only stands in for the maintenance page while nobody is signed in: a
     // non-owner who signs in there is dropped straight back onto the maintenance page.
-    if (staffSignIn && !state.signedIn) {
-      // The ordinary sign-in screen, with nothing behind it: whoever signs in is checked again,
-      // and a non-owner is dropped straight back onto the maintenance page.
+    if (staffSignIn && !signedIn) {
       return <AuthGate>{() => <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />}</AuthGate>;
     }
     return <Maintenance onStaffSignIn={() => setStaffSignIn(true)} />;
