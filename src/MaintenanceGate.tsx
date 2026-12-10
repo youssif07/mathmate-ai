@@ -38,14 +38,15 @@ export default function MaintenanceGate({ children }: { children: React.ReactNod
     try {
       const { data, error } = await supabase.rpc('app_access_state');
       if (error) {
-        // A read that fails is not a reason to lock people out of a working site; the server-side
-        // lock still refuses every solve and every shared link.
-        setLocked(false);
+        // A switch that cannot be read counts as on. The lock is meant to keep people out, so the
+        // failure that hides the site for a moment is the safe one; the owner lifts it by flipping
+        // the row off, which needs no working app.
+        setLocked(true);
       } else {
         setLocked(Boolean(data?.maintenance) && !Boolean(data?.exempt));
       }
     } catch (_e) {
-      setLocked(false);
+      setLocked(true);
     }
     setChecked(true);
   }, []);
