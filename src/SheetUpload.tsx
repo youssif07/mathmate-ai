@@ -41,6 +41,9 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  // True while nothing can read a sheet (the reader is off). The page says so instead of
+  // letting a file sit in the queue with nothing behind it.
+  const [readerOff, setReaderOff] = useState(false);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -62,6 +65,8 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
         setCourses((data as Course[]) || []);
       }
     }
+    const { data: ready } = await db.rpc('app_upload_reader');
+    setReaderOff(ready === false);
     const { data: mine } = await db.rpc('my_uploads');
     setRows((mine as Row[]) || []);
   }, [db]);
@@ -127,10 +132,15 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
         setMsg(res.message || t('That file is already in the system.', 'الملف ده موجود بالفعل.'));
       } else {
         setMsg(
-          t(
-            'Sent. The team reads it before it can be used, and you will see its state here.',
-            'اتبعت. الفريق بيراجعه قبل ما يتستخدم، وهتشوف حالته هنا.',
-          ),
+          readerOff
+            ? t(
+                'Saved. Reading is off right now, so it stays in the queue and is read as soon as reading is back.',
+                'اتحفظ. القراءة مش شغالة دلوقتي، فهيفضل مستني وهيتقري أول ما القراءة ترجع.',
+              )
+            : t(
+                'Sent. The team reads it before it can be used, and you will see its state here.',
+                'اتبعت. الفريق بيراجعه قبل ما يتستخدم، وهتشوف حالته هنا.',
+              ),
         );
       }
       if (fileRef.current) fileRef.current.value = '';
@@ -165,6 +175,14 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
             'ملف PDF بس. الفريق بيراجعه الأول، فمش بيوصل لأي امتحان قبل ما يتأكد.',
           )}
         </p>
+        {readerOff && (
+          <p className="mt-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
+            {t(
+              'Uploads are not working right now, try again in a little while. You can still send the file: it is kept and read as soon as reading is back.',
+              'الرفع مش شغال دلوقتي، جرّب تاني بعد شوية. تقدر تبعت الملف برضه: هيتحفظ وهيتقري أول ما القراءة ترجع.',
+            )}
+          </p>
+        )}
         <div className="mt-3 space-y-3">
           {staff && (
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
