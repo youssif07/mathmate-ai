@@ -273,8 +273,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     const amount = Math.min(n, 1000);
     const delta = sign > 0 ? amount : -amount;
     const who = detail?.email || 'this account';
-    // The number is an amount, not a new total: the daily limit moves by it, floored at zero,
-    // and the balance moves by the same amount. The server returns both so the note is exact.
+    // The number is an amount, not a new total: it comes off the one-off balance, floored at zero.
+    // The account's per-day figure is not touched by this and is never wiped.
     setBusy('detail:limit');
     setErr(null);
     setNote(null);
@@ -285,7 +285,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
         const r = (data || {}) as { balance?: number; limit?: number };
         setNote(
           `${sign > 0 ? 'Added' : 'Removed'} ${amount} ${amount === 1 ? 'solve' : 'solves'} ${sign > 0 ? 'to' : 'from'} ${who}. ` +
-            `The daily limit is now ${r.limit ?? '?'} and the balance is ${r.balance ?? '?'}.`,
+            `The balance is now ${r.balance ?? '?'}, and the daily amount stays ${r.limit ?? '?'}.`,
         );
         setBalDraft('');
         await openDetail(detailFor);
@@ -995,7 +995,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
           </div>
           <p className="text-[11px] text-slate-500">
             {t(
-              'A balance is a running total: whatever is left carries over, and each day the account tier adds its own amount on top. Adding or removing solves from a user detail page changes that balance once, and moves the account\'s own daily limit by the same amount, floored at zero. Every change is recorded in the admin audit log with who changed what and when.',
+              'A balance is a running total: whatever is left carries over, and each day the account tier adds its own amount on top. Adding or removing solves from a user detail page changes that balance once, by the amount typed, and never the daily amount. Every change is recorded in the admin audit log with who changed what and when.',
               'الرصيد تراكمي: المتبقي بيتنقل لليوم اللي بعده، وكل يوم بتضاف كمية فئة الحساب. الإضافة أو الخصم من صفحة المستخدم بتغيّر الرصيد مرة واحدة ومش المبلغ اليومي. كل تغيير يُسجل في سجل التدقيق بمن غيّر ماذا ومتى.',
             )}
           </p>
@@ -1118,8 +1118,8 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                   </div>
                   <p className="mt-1 text-[11px] text-slate-500">
                     {t(
-                      'The number is an amount, not a new total. Remove takes that many off the daily limit and the balance, never below zero; an empty field changes nothing.',
-                      'الرقم مقدار، مش إجمالي جديد. الخصم بيشيل المقدار ده من الحد اليومي ومن الرصيد، ومش بينزل تحت الصفر؛ خانة فاضية مش بتغيّر حاجة.',
+                      'The number is an amount, not a new total. Remove takes that many off the balance, never below zero; an empty field changes nothing, and the per-day figure is untouched.',
+                      'الرقم مقدار، مش إجمالي جديد. الخصم بيشيل المقدار ده من الرصيد، ومش بينزل تحت الصفر؛ خانة فاضية مش بتغيّر حاجة، والحد اليومي مش بيتلمس.',
                     )}
                   </p>
                 </div>
