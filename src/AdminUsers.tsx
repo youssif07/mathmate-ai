@@ -272,17 +272,26 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
     }
     const amount = Math.min(n, 1000);
     const delta = sign > 0 ? amount : -amount;
-    const before = breakdown ? (breakdown.find((b) => b.label === 'Total')?.amount ?? 0) : 0;
-    const after = Math.max(0, before + delta);
     const who = detail?.email || 'this account';
-    void run(
-      'detail:limit',
-      () => supabase!.rpc('admin_adjust_balance', { target_user: detailFor, delta }),
-      `${sign > 0 ? 'Added' : 'Removed'} ${amount} ${amount === 1 ? 'solve' : 'solves'} ${sign > 0 ? 'to' : 'from'} ${who}. The balance is now ${after}.`
-    ).then(() => {
-      setBalDraft('');
-      void openDetail(detailFor);
-    });
+    // The number is an amount, not a new total: the daily limit moves by it, floored at zero,
+    // and the balance moves by the same amount. The server returns both so the note is exact.
+    setBusy('detail:limit');
+    setErr(null);
+    setNote(null);
+    void (async () => {
+      const { data, error } = await supabase!.rpc('admin_adjust_balance', { target_user: detailFor, delta });
+      if (error) setErr(error.message);
+      else {
+        const r = (data || {}) as { balance?: number; limit?: number };
+        setNote(
+          `${sign > 0 ? 'Added' : 'Removed'} ${amount} ${amount === 1 ? 'solve' : 'solves'} ${sign > 0 ? 'to' : 'from'} ${who}. ` +
+            `The daily limit is now ${r.limit ?? '?'} and the balance is ${r.balance ?? '?'}.`,
+        );
+        setBalDraft('');
+        await openDetail(detailFor);
+      }
+      setBusy(null);
+    })();
   };
 
   const resetUsage = (r: Row) => {
@@ -986,7 +995,7 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
           </div>
           <p className="text-[11px] text-slate-500">
             {t(
-              'A balance is a running total: whatever is left carries over, and each day the account tier adds its own amount on top. Adding or removing solves from a user detail page changes that balance once and never the daily amount. Every change is recorded in the admin audit log with who changed what and when.',
+              'A balance is a running total: whatever is left carries over, and each day the account tier adds its own amount on top. Adding or removing solves from a user detail page changes that balance once, and moves the account\'s own daily limit by the same amount, floored at zero. Every change is recorded in the admin audit log with who changed what and when.',
               'الرصيد تراكمي: المتبقي بيتنقل لليوم اللي بعده، وكل يوم بتضاف كمية فئة الحساب. الإضافة أو الخصم من صفحة المستخدم بتغيّر الرصيد مرة واحدة ومش المبلغ اليومي. كل تغيير يُسجل في سجل التدقيق بمن غيّر ماذا ومتى.',
             )}
           </p>
@@ -1081,11 +1090,15 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                     </div>
                   )}
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      {t('Amount', 'المقدار')}
+                    </span>
                     <input
                       value={balDraft}
                       onChange={(e) => setBalDraft(e.target.value)}
-                      placeholder={t('solves', 'عدد الحلول')}
-                      inputMode="text"
+                      placeholder={t('e.g. 50', 'مثال 50')}
+                      inputMode="numeric"
+                      aria-label={t('Amount of solves to add or remove', 'مقدار الحلول اللي هتتضاف أو تتخصم')}
                       className="w-20 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                     <button
@@ -1093,20 +1106,20 @@ export default function AdminUsers({ role, lang = 'en' }: { role: string; lang?:
                       disabled={busy === 'detail:limit'}
                       className="px-2.5 py-1 rounded bg-emerald-600 text-white font-semibold disabled:opacity-50"
                     >
-                      {t('Add limit', 'إضافة حد')}
+                      {t('Add this amount', 'زوّد بالمقدار')}
                     </button>
                     <button
                       onClick={() => adjustDetail(-1)}
                       disabled={busy === 'detail:limit'}
                       className="px-2.5 py-1 rounded bg-rose-600 text-white font-semibold disabled:opacity-50"
                     >
-                      {t('Remove limit', 'خصم حد')}
+                      {t('Remove this amount', 'اخصم المقدار')}
                     </button>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-500">
                     {t(
-                      'Add or remove changes this balance once. It is not a daily allowance: the daily amount stays with the account tier.',
-                      'الإضافة أو الخصم تغيّر الرصيد مرة واحدة. مش حد يومي: المبلغ اليومي بيفضل حسب فئة الحساب.',
+                      'The number is an amount, not a new total. Remove takes that many off the daily limit and the balance, never below zero; an empty field changes nothing.',
+                      'الرقم مقدار، مش إجمالي جديد. الخصم بيشيل المقدار ده من الحد اليومي ومن الرصيد، ومش بينزل تحت الصفر؛ خانة فاضية مش بتغيّر حاجة.',
                     )}
                   </p>
                 </div>
