@@ -34,12 +34,20 @@ export default function UploadReview({ lang }: { lang: 'en' | 'ar' }) {
   const [err, setErr] = useState('');
   const [note, setNote] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState('');
+  // Uploads whose course the student typed and which is not a real course yet. Nothing can be
+  // published for one of these until the course is added here.
+  const [pendingCourse, setPendingCourse] = useState<Record<string, boolean>>({});
+  const [courseForm, setCourseForm] = useState<Record<string, { code: string; name: string }>>({});
 
   const load = useCallback(async () => {
     if (!supabase) return;
     const { data, error } = await db.rpc('staff_uploads');
     if (error) setErr(error.message);
     else setRows((data as Row[]) || []);
+    const { data: pending } = await db.rpc('staff_pending_courses');
+    const map: Record<string, boolean> = {};
+    for (const id of (pending as string[]) || []) map[id] = true;
+    setPendingCourse(map);
     setLoading(false);
   }, [db]);
 
@@ -60,6 +68,29 @@ export default function UploadReview({ lang }: { lang: 'en' | 'ar' }) {
         publish
           ? t(`${row.file_name} is published for ${row.course_code}.`, `${row.file_name} اتنشر لمقرر ${row.course_code}.`)
           : t(`${row.file_name} was rejected and the student sees your note.`, `${row.file_name} اترفض، والطالب هيشوف ملاحظتك.`),
+      );
+      await load();
+    }
+    setBusy('');
+  };
+
+  const approveCourse = async (row: Row) => {
+    const form = courseForm[row.id] || { code: row.course_code || '', name: row.course_code || '' };
+    setBusy(row.id);
+    setErr('');
+    setMsg('');
+    const { data, error } = await db.rpc('owner_approve_course', {
+      p_id: row.id,
+      p_code: form.code.trim(),
+      p_name: form.name.trim(),
+    });
+    if (error) setErr(error.message);
+    else {
+      setMsg(
+        t(
+          `Course ${String(data)} added. ${row.file_name} can be published for it now.`,
+          `المقرر ${String(data)} اتضاف. تقدر تنشر ${row.file_name} عليه دلوقتي.`,
+        ),
       );
       await load();
     }
@@ -139,6 +170,55 @@ export default function UploadReview({ lang }: { lang: 'en' | 'ar' }) {
                 {t('Note sent', 'الملاحظة المرسلة')}: {r.review_note}
               </p>
             )}
+            {pendingCourse[r.id] && (
+              <div className="mt-3 space-y-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 px-3 py-2.5">
+                <p className="text-xs text-amber-900 dark:text-amber-200">
+                  {t(
+                    'The student typed this course and it is not added yet. Add it here, then publish the file.',
+                    'الطالب كتب المقرر ده وهو مش مضاف. ضيفه هنا وبعدها انشر الملف.',
+                  )}
+                </p>
+                <div className="flex gap-2 flex-wrap">
+                  <input
+                    value={(courseForm[r.id]?.code ?? r.course_code ?? '')}
+                    onChange={(e) =>
+                      setCourseForm((p) => ({
+                        ...p,
+                        [r.id]: {
+                          code: e.target.value,
+                          name: p[r.id]?.name ?? (r.course_code || ''),
+                        },
+                      }))
+                    }
+                    placeholder={t('Course code, e.g. MAT 200', 'كود المقرر، مثال MAT 200')}
+                    className="flex-1 min-w-[8rem] min-h-11 rounded-xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  />
+                  <input
+                    value={(courseForm[r.id]?.name ?? r.course_code ?? '')}
+                    onChange={(e) =>
+                      setCourseForm((p) => ({
+                        ...p,
+                        [r.id]: {
+                          code: p[r.id]?.code ?? (r.course_code || ''),
+                          name: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder={t('Course name', 'اسم المقرر')}
+                    className="flex-1 min-w-[8rem] min-h-11 rounded-xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy === r.id}
+                    onClick={() => void approveCourse(r)}
+                    className={smallBtn + ' bg-amber-600 text-white'}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {t('Add course', 'ضيف المقرر')}
+                  </button>
+                </div>
+              </div>
+            )}
             {(r.status === 'review' || r.status === 'pending' || r.status === 'failed') && (
               <div className="mt-3 space-y-2">
                 <input
@@ -148,7 +228,7 @@ export default function UploadReview({ lang }: { lang: 'en' | 'ar' }) {
                   className="w-full min-h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
                 />
                 <div className="flex gap-2 flex-wrap">
-                  {r.status === 'review' && (
+                  {r.status === 'review' && !pendingCourse[r.id] && (
                     <button
                       type="button"
                       disabled={busy === r.id}

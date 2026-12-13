@@ -31,7 +31,8 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const [courses, setCourses] = useState<Course[]>([]);
-  const [courseId, setCourseId] = useState('');
+  // The student types the course himself: the one he needs is often not in the list yet.
+  const [courseText, setCourseText] = useState('');
   // The owner and admins may send a sheet for any university; a student only for his own, and the
   // server checks that again. This state only decides which pickers the form shows.
   const [staff, setStaff] = useState(false);
@@ -65,8 +66,10 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
         setCourses((data as Course[]) || []);
       }
     }
+    // Only an explicit true means reading is on. A failed or empty answer shows the notice:
+    // a student is better told to wait than told a file will be read when we cannot confirm it.
     const { data: ready } = await db.rpc('app_upload_reader');
-    setReaderOff(ready === false);
+    setReaderOff(ready !== true);
     const { data: mine } = await db.rpc('my_uploads');
     setRows((mine as Row[]) || []);
   }, [db]);
@@ -74,7 +77,7 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
   // Staff pick the university first, then the course inside it.
   const pickUniversity = async (id: string) => {
     setUniId(id);
-    setCourseId('');
+    setCourseText('');
     setCourses([]);
     if (!id || !supabase) return;
     const { data } = await db.from('courses').select('id, code, name').eq('university_id', id).order('code');
@@ -94,8 +97,9 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
       setErr(t('Choose a PDF first.', 'اختار ملف PDF الأول.'));
       return;
     }
-    if (!courseId) {
-      setErr(t('Pick the course this sheet belongs to.', 'اختار المقرر اللي الملف بتاعه.'));
+    const typed = courseText.trim();
+    if (typed.length < 2) {
+      setErr(t('Type the course name this sheet belongs to.', 'اكتب اسم المقرر اللي الملف بتاعه.'));
       return;
     }
     if (file.type && file.type !== 'application/pdf') {
@@ -114,8 +118,15 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
         upsert: false,
       });
       if (up.error) throw new Error(up.error.message);
+      // A name already in the list is sent as its id so it maps exactly; anything else goes
+      // through as typed text and waits for the team to add the course.
+      const hit = courses.find(
+        (c) =>
+          c.code.trim().toLowerCase() === typed.toLowerCase() ||
+          c.name.trim().toLowerCase() === typed.toLowerCase(),
+      );
       const { data, error } = await db.rpc('upload_submit', {
-        p_course: courseId,
+        p_course: hit ? hit.id : typed,
         p_path: path,
         p_name: file.name,
         p_bytes: file.size,
@@ -130,6 +141,13 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
         // A refused duplicate leaves nothing behind: no pending row, no stray file in the bucket.
         await db.storage.from('course-files').remove([path]);
         setMsg(res.message || t('That file is already in the system.', 'الملف ده موجود بالفعل.'));
+      } else if (res?.course_pending) {
+        setMsg(
+          t(
+            'Sent. This course is not in the list yet, so the team adds it first, then reads your file and checks it.',
+            'اتبعت. المقرر ده مش في القايمة لسه، فالفريق هيضيفه الأول وبعدها هيقرا ملفك ويراجعه.',
+          ),
+        );
       } else {
         setMsg(
           readerOff
@@ -203,18 +221,28 @@ export default function SheetUpload({ lang }: { lang: 'en' | 'ar' }) {
           )}
           <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
             {t('Course', 'المقرر')}
-            <select
-              value={courseId}
-              onChange={(e) => setCourseId(e.target.value)}
+            <input
+              type="text"
+              value={courseText}
+              onChange={(e) => setCourseText(e.target.value)}
+              list="sheet-course-options"
+              maxLength={80}
+              placeholder={t('Type the course name, e.g. MAT 200', 'اكتب اسم المقرر، مثال MAT 200')}
               className="mt-1 w-full min-h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
-            >
-              <option value="">{t('Pick a course', 'اختار مقرر')}</option>
+            />
+            <datalist id="sheet-course-options">
               {courses.map((c) => (
-                <option key={c.id} value={c.id}>
+                <option key={c.id} value={c.code}>
                   {c.code} — {c.name}
                 </option>
               ))}
-            </select>
+            </datalist>
+            <span className="mt-1 block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+              {t(
+                'Not in the list? Type it anyway, the team adds it before your file is used.',
+                'مش في القايمة؟ اكتبه عادي، الفريق هيضيفه قبل ما ملفك يتستخدم.',
+              )}
+            </span>
           </label>
           <input
             ref={fileRef}
