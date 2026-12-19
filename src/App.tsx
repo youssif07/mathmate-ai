@@ -344,8 +344,8 @@ const ArMathBlock = ({ tex, depth = 0 }: { tex: string; depth?: number }) => {
   );
 };
 
-type Tab = 'dashboard' | 'account' | 'solver' | 'history' | 'courses' | 'exam' | 'papers' | 'inbox' | 'support' | 'admin' | 'users' | 'passes' | 'uploads' | 'admins' | 'promos' | 'models' | 'universities';
-const TABS: Tab[] = ['dashboard', 'account', 'solver', 'history', 'courses', 'exam', 'papers', 'inbox', 'support', 'admin', 'users', 'passes', 'uploads', 'admins', 'promos', 'models', 'universities'];
+type Tab = 'dashboard' | 'account' | 'solver' | 'history' | 'courses' | 'exam' | 'papers' | 'inbox' | 'support' | 'admin' | 'users' | 'passes' | 'uploads' | 'admins' | 'promos' | 'models' | 'universities' | 'problemset';
+const TABS: Tab[] = ['dashboard', 'account', 'solver', 'history', 'courses', 'exam', 'papers', 'inbox', 'support', 'admin', 'users', 'passes', 'uploads', 'admins', 'promos', 'models', 'universities', 'problemset'];
 const tabFromHash = (): Tab => {
   const raw = String(window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
   const head = raw.split('/')[0];
@@ -1622,6 +1622,7 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
               { id: 'courses', icon: BookOpen, labelEn: 'University Courses', labelAr: 'المقررات الجامعية' },
               { id: 'exam', icon: GraduationCap, labelEn: 'Practice Exam', labelAr: 'امتحان تدريبي' },
               { id: 'papers', icon: FileText, labelEn: 'Past papers', labelAr: 'امتحانات سابقة' },
+              { id: 'problemset', icon: Layers, labelEn: 'Problem Set', labelAr: 'مجموعة المسائل' },
               { id: 'inbox', icon: InboxIcon, labelEn: 'Inbox', labelAr: 'الرسائل' },
               { id: 'support', icon: LifeBuoy, labelEn: 'Help & Support', labelAr: 'المساعدة والدعم' },
               { id: 'admin', icon: ShieldCheck, labelEn: 'Professor Admin KB', labelAr: 'إدارة ملفات الأستاذ' },
@@ -2936,6 +2937,17 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           <Suspense fallback={null}>
             <Papers lang={lang} />
           </Suspense>
+        )}
+
+        {activeTab === 'problemset' && (
+          <div className="space-y-3">
+            <iframe
+              src="problem-set.html"
+              title="MAT313 Problem Set"
+              className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-white"
+              style={{ height: 'calc(100vh - 190px)', minHeight: '560px' }}
+            />
+          </div>
         )}
 
         {activeTab === 'uploads' && (
