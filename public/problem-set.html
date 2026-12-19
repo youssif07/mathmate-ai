@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Problem Set - MAT313 | MathMate AI</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #0b1020; color: #e8ecf8;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    display: flex; align-items: flex-start; justify-content: center; padding: 32px 16px 64px;
+  }
+  .wrap { width: 100%; max-width: 760px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 28px; }
+  .brand { font-weight: 700; letter-spacing: .2px; font-size: 18px; }
+  .brand span { color: #7dd3fc; }
+  a.back { color: #9aa7c7; text-decoration: none; font-size: 14px; }
+  a.back:hover { color: #e8ecf8; }
+  h1 { font-size: 26px; margin: 0 0 6px; line-height: 1.25; }
+  p.sub { margin: 0 0 22px; color: #9aa7c7; font-size: 15px; line-height: 1.55; }
+  .card {
+    background: #121a33; border: 1px solid #223056; border-radius: 14px; padding: 18px 18px;
+    margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .card .t { font-size: 15.5px; font-weight: 600; }
+  .card .m { font-size: 13px; color: #8fa0c4; margin-top: 4px; }
+  .btn {
+    background: #2563eb; color: #fff; border: 0; border-radius: 10px; padding: 10px 16px;
+    font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; text-decoration: none;
+    display: inline-block;
+  }
+  .btn:hover { background: #1d4ed8; }
+  .btn[disabled] { opacity: .6; cursor: default; }
+  .notice {
+    background: #121a33; border: 1px solid #223056; border-radius: 14px; padding: 22px;
+    color: #cfd8ee; font-size: 15px; line-height: 1.6;
+  }
+  .notice b { color: #fff; }
+  .muted { color: #8fa0c4; font-size: 13px; margin-top: 14px; }
+  .err { color: #fca5a5; font-size: 13px; margin-top: 10px; }
+  .ar { direction: rtl; font-size: 13px; color: #8fa0c4; margin-top: 6px; }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">MathMate <span>AI</span></div>
+    <a class="back" href="../">&larr; Back to MathMate</a>
+  </header>
+
+  <h1>MAT313 - Problem Set</h1>
+  <p class="sub">Differential Equations and Numerical Analysis &middot; Part 1 and Part 2 &middot; 114 questions.
+     <span class="ar">مجموعة مسائل MAT313 - الجزء الأول والثاني</span></p>
+
+  <div id="loading" class="notice">Loading&hellip;</div>
+
+  <div id="signedout" class="notice hide">
+    <b>Sign in to MathMate first.</b><br />
+    This page is open to Galala University students who are signed in to MathMate.
+    <div class="muted"><a class="btn" href="../" style="margin-top:14px">Open MathMate</a></div>
+  </div>
+
+  <div id="denied" class="notice hide">
+    <b>This page is for Galala University students.</b><br />
+    Your account is signed in, but it does not have access to this material. If you are a Galala University
+    student and you see this, sign in with your university address, or ask on MathMate for access.
+    <div class="ar">هذه الصفحة متاحة لطلاب جامعة الجلالة فقط.</div>
+  </div>
+
+  <div id="files"></div>
+  <div id="err" class="err hide"></div>
+</div>
+
+<script>
+(function () {
+  var SUPABASE_URL = 'https://fdgdpntrusmownweofpo.supabase.co';
+  var SUPABASE_KEY = 'sb_publishable_oeg7xYPJ3oWgLvazfp_sdg_2qdzf1zn';
+  var COURSE = 'MAT313-PS';
+
+  var el = function (id) { return document.getElementById(id); };
+  var show = function (id) { el(id).classList.remove('hide'); };
+  var hide = function (id) { el(id).classList.add('hide'); };
+
+  function readToken() {
+    try {
+      var keys = Object.keys(localStorage).filter(function (k) {
+        return k.indexOf('sb-') === 0 && k.slice(-11) === '-auth-token';
+      });
+      for (var i = 0; i < keys.length; i++) {
+        var raw = localStorage.getItem(keys[i]);
+        if (!raw) continue;
+        var v = JSON.parse(raw);
+        var tok = v && (v.access_token || (v.currentSession && v.currentSession.access_token));
+        if (tok) return tok;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function headers(token) {
+    return {
+      'apikey': SUPABASE_KEY,
+      'Authorization': 'Bearer ' + (token || SUPABASE_KEY),
+      'Content-Type': 'application/json'
+    };
+  }
+
+  function fail(msg) {
+    hide('loading');
+    el('err').textContent = msg;
+    show('err');
+  }
+
+  function kb(n) {
+    if (!n && n !== 0) return '';
+    return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB';
+  }
+
+  function render(rows) {
+    var box = el('files');
+    box.innerHTML = '';
+    rows.forEach(function (r) {
+      var card = document.createElement('div');
+      card.className = 'card';
+      var left = document.createElement('div');
+      var t = document.createElement('div');
+      t.className = 't';
+      t.textContent = r.title || r.file_name || 'Document';
+      var m = document.createElement('div');
+      m.className = 'm';
+      m.textContent = 'PDF' + (r.byte_size ? ' \u00b7 ' + kb(r.byte_size) : '');
+      left.appendChild(t);
+      left.appendChild(m);
+      var b = document.createElement('button');
+      b.className = 'btn';
+      b.textContent = 'Download';
+      b.onclick = function () { download(r, b); };
+      card.appendChild(left);
+      card.appendChild(b);
+      box.appendChild(card);
+    });
+  }
+
+  function download(row, btn) {
+    hide('err');
+    var path = row.file_path || '';
+    if (!path) { fail('This document has no file attached.'); return; }
+    var token = readToken();
+    btn.disabled = true;
+    var old = btn.textContent;
+    btn.textContent = 'Preparing...';
+    fetch(SUPABASE_URL + '/storage/v1/object/sign/course-files/' + path.split('/').map(encodeURIComponent).join('/'), {
+      method: 'POST',
+      headers: headers(token),
+      body: JSON.stringify({ expiresIn: 300, download: row.file_name || true })
+    }).then(function (res) {
+      return res.json().then(function (j) { return { ok: res.ok, body: j }; });
+    }).then(function (out) {
+      btn.disabled = false;
+      btn.textContent = old;
+      if (!out.ok || !out.body || !out.body.signedURL) {
+        fail('The download link could not be made. Sign in again on MathMate and retry.');
+        return;
+      }
+      var u = out.body.signedURL;
+      window.location.href = u.indexOf('http') === 0 ? u : SUPABASE_URL + '/storage/v1' + u;
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = old;
+      fail('The download link could not be made. Check your connection and retry.');
+    });
+  }
+
+  var token = readToken();
+  if (!token) {
+    hide('loading');
+    show('signedout');
+    return;
+  }
+
+  fetch(SUPABASE_URL + '/rest/v1/rpc/sheets_documents', {
+    method: 'POST',
+    headers: headers(token),
+    body: JSON.stringify({ p_course: COURSE })
+  }).then(function (res) {
+    return res.text().then(function (txt) {
+      var body = null;
+      try { body = JSON.parse(txt); } catch (e) {}
+      return { ok: res.ok, status: res.status, body: body, text: txt };
+    });
+  }).then(function (out) {
+    hide('loading');
+    if (!out.ok) {
+      show('denied');
+      return;
+    }
+    var rows = (out.body || []).filter(function (r) { return r && r.file_path; });
+    if (!rows.length) {
+      show('denied');
+      return;
+    }
+    render(rows);
+  }).catch(function () {
+    fail('Could not reach MathMate. Check your connection and reload the page.');
+  });
+})();
+</script>
+</body>
+</html>
