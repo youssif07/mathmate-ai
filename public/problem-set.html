@@ -43,10 +43,14 @@
   .err { color: #fca5a5; font-size: 13px; margin-top: 10px; }
   .ar { direction: rtl; font-size: 13px; color: #8fa0c4; margin-top: 6px; }
   .hide { display: none; }
+  html.embedded header { display: none; }
+  html.embedded body { padding-top: 8px; background: transparent; }
+  html.embedded h1 { font-size: 22px; }
 </style>
 </head>
 <body>
 <div class="wrap">
+  <script>if (window.self !== window.top) { document.documentElement.classList.add("embedded"); }</script>
   <header>
     <div class="brand">MathMate <span>AI</span></div>
     <a class="back" href="./">&larr; Back to MathMate</a>
@@ -208,7 +212,15 @@
         return;
       }
       var u = out.body.signedURL;
-      window.location.href = u.indexOf('http') === 0 ? u : SUPABASE_URL + '/storage/v1' + u;
+      var full = u.indexOf('http') === 0 ? u : SUPABASE_URL + '/storage/v1' + u;
+      fetch(full).then(function (r) { return r.blob(); }).then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = row.file_name || 'document.pdf';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+      }).catch(function () { window.open(full, '_blank'); });
     }).catch(function () {
       btn.disabled = false;
       btn.textContent = old;
