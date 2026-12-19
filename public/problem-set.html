@@ -49,7 +49,7 @@
 <div class="wrap">
   <header>
     <div class="brand">MathMate <span>AI</span></div>
-    <a class="back" href="../">&larr; Back to MathMate</a>
+    <a class="back" href="./">&larr; Back to MathMate</a>
   </header>
 
   <h1>MAT313 - Problem Set</h1>
@@ -61,7 +61,7 @@
   <div id="signedout" class="notice hide">
     <b>Sign in to MathMate first.</b><br />
     This page is open to Galala University students who are signed in to MathMate.
-    <div class="muted"><a class="btn" href="../" style="margin-top:14px">Open MathMate</a></div>
+    <div class="muted"><a class="btn" href="./" style="margin-top:14px">Open MathMate</a></div>
   </div>
 
   <div id="denied" class="notice hide">
@@ -85,7 +85,7 @@
   var show = function (id) { el(id).classList.remove('hide'); };
   var hide = function (id) { el(id).classList.add('hide'); };
 
-  function readToken() {
+  function readSession() {
     try {
       var keys = Object.keys(localStorage).filter(function (k) {
         return k.indexOf('sb-') === 0 && k.slice(-11) === '-auth-token';
@@ -94,11 +94,40 @@
         var raw = localStorage.getItem(keys[i]);
         if (!raw) continue;
         var v = JSON.parse(raw);
-        var tok = v && (v.access_token || (v.currentSession && v.currentSession.access_token));
-        if (tok) return tok;
+        var d = (v && v.currentSession) ? v.currentSession : v;
+        if (d && d.access_token) return { key: keys[i], data: d };
       }
     } catch (e) {}
     return null;
+  }
+
+  function saveSession(sess, data) {
+    try {
+      var raw = localStorage.getItem(sess.key);
+      var v = raw ? JSON.parse(raw) : {};
+      var target = v && v.currentSession ? v.currentSession : v;
+      target.access_token = data.access_token;
+      if (data.refresh_token) target.refresh_token = data.refresh_token;
+      if (data.expires_at) target.expires_at = data.expires_at;
+      if (data.expires_in) target.expires_at = Math.floor(Date.now() / 1000) + data.expires_in;
+      localStorage.setItem(sess.key, JSON.stringify(v));
+    } catch (e) {}
+  }
+
+  function refresh(sess) {
+    var rt = sess.data && sess.data.refresh_token;
+    if (!rt) return Promise.resolve(null);
+    return fetch(SUPABASE_URL + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: rt })
+    }).then(function (res) {
+      return res.ok ? res.json() : null;
+    }).then(function (j) {
+      if (!j || !j.access_token) return null;
+      saveSession(sess, j);
+      return j.access_token;
+    }).catch(function () { return null; });
   }
 
   function headers(token) {
@@ -149,20 +178,32 @@
     hide('err');
     var path = row.file_path || '';
     if (!path) { fail('This document has no file attached.'); return; }
-    var token = readToken();
+    var sess = readSession();
+    var token = sess ? sess.data.access_token : null;
     btn.disabled = true;
     var old = btn.textContent;
     btn.textContent = 'Preparing...';
-    fetch(SUPABASE_URL + '/storage/v1/object/sign/course-files/' + path.split('/').map(encodeURIComponent).join('/'), {
-      method: 'POST',
-      headers: headers(token),
-      body: JSON.stringify({ expiresIn: 300, download: row.file_name || true })
-    }).then(function (res) {
-      return res.json().then(function (j) { return { ok: res.ok, body: j }; });
+    var enc = path.split('/').map(encodeURIComponent).join('/');
+    var go = function (tok) {
+      return fetch(SUPABASE_URL + '/storage/v1/object/sign/course-files/' + enc, {
+        method: 'POST',
+        headers: headers(tok),
+        body: JSON.stringify({ expiresIn: 300, download: row.file_name || true })
+      }).then(function (res) {
+        return res.json().then(function (j) { return { ok: res.ok, status: res.status, body: j }; });
+      });
+    };
+    (token ? go(token) : Promise.resolve({ ok: false, status: 401 })).then(function (out) {
+      if (out.status === 401 && sess) {
+        return refresh(sess).then(function (tok2) {
+          return tok2 ? go(tok2) : out;
+        });
+      }
+      return out;
     }).then(function (out) {
       btn.disabled = false;
       btn.textContent = old;
-      if (!out.ok || !out.body || !out.body.signedURL) {
+      if (!out || !out.ok || !out.body || !out.body.signedURL) {
         fail('The download link could not be made. Sign in again on MathMate and retry.');
         return;
       }
@@ -175,34 +216,41 @@
     });
   }
 
-  var token = readToken();
-  if (!token) {
+  var sess = readSession();
+  if (!sess) {
     hide('loading');
     show('signedout');
     return;
   }
 
-  fetch(SUPABASE_URL + '/rest/v1/rpc/sheets_documents', {
-    method: 'POST',
-    headers: headers(token),
-    body: JSON.stringify({ p_course: COURSE })
-  }).then(function (res) {
-    return res.text().then(function (txt) {
-      var body = null;
-      try { body = JSON.parse(txt); } catch (e) {}
-      return { ok: res.ok, status: res.status, body: body, text: txt };
+  function call(token) {
+    return fetch(SUPABASE_URL + '/rest/v1/rpc/sheets_documents', {
+      method: 'POST',
+      headers: headers(token),
+      body: JSON.stringify({ p_course: COURSE })
+    }).then(function (res) {
+      return res.text().then(function (txt) {
+        var body = null;
+        try { body = JSON.parse(txt); } catch (e) {}
+        return { ok: res.ok, status: res.status, body: body, text: txt };
+      });
     });
+  }
+
+  call(sess.data.access_token).then(function (out) {
+    if (out.status === 401) {
+      return refresh(sess).then(function (tok2) {
+        if (!tok2) { hide('loading'); show('signedout'); return null; }
+        return call(tok2);
+      });
+    }
+    return out;
   }).then(function (out) {
+    if (!out) return;
     hide('loading');
-    if (!out.ok) {
-      show('denied');
-      return;
-    }
+    if (!out.ok) { show('denied'); return; }
     var rows = (out.body || []).filter(function (r) { return r && r.file_path; });
-    if (!rows.length) {
-      show('denied');
-      return;
-    }
+    if (!rows.length) { show('denied'); return; }
     render(rows);
   }).catch(function () {
     fail('Could not reach MathMate. Check your connection and reload the page.');
