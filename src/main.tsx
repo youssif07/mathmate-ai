@@ -20,14 +20,10 @@ if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
         // A failed registration only means no offline shell; the site works exactly as before.
       });
   });
-  // When a new worker takes over, the page is still running the old code until it reloads. Reload
-  // once, so a phone that already has an old bundle picks up the new one on its next visit.
-  let reloading = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloading) return;
-    reloading = true;
-    window.location.reload();
-  });
+  // A new worker taking over does NOT reload this page. The worker is there to serve the next load;
+  // reloading the moment it claims the page threw away whatever the student had typed, and a tab
+  // switch that happened to coincide with a deploy came back to an empty solver. The page keeps the
+  // code it booted with, and the next real navigation gets the new build.
 }
 
 // A deploy replaces the built files, so a page that was already open can ask for a chunk that no

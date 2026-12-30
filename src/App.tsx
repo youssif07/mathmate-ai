@@ -829,31 +829,59 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     () => new Set(startDraft?.selected || [])
   );
 
+  // Everything the solver needs to come back to, as one object. Written a moment after each change
+  // and immediately when the tab is hidden or thrown away.
+  const draftSnapshot = (solving: boolean): SolveDraft => ({
+    v: 1,
+    question: questionInput,
+    courseId: selectedCourseId,
+    operation,
+    uploadedFileName,
+    detected,
+    selected: Array.from(selectedProblems),
+    solving,
+    savedAt: Date.now(),
+    solution: currentSolution,
+    answeredBy,
+  });
+  const draftIsEmpty =
+    !questionInput.trim() && !uploadedFileName && !currentSolution && detected.length === 0;
+
   // Keep the draft current: a moment after typing stops, so a long question does not write to
   // storage on every keystroke, and immediately whenever a solve starts or an answer lands.
   useEffect(() => {
     const id = window.setTimeout(() => {
-      const nothingToKeep =
-        !questionInput.trim() && !uploadedFileName && !currentSolution && detected.length === 0;
-      if (nothingToKeep) {
-        clearDraft();
-        return;
-      }
-      saveDraft({
-        v: 1,
-        question: questionInput,
-        courseId: selectedCourseId,
-        operation,
-        uploadedFileName,
-        detected,
-        selected: Array.from(selectedProblems),
-        solving: isSolving,
-        savedAt: Date.now(),
-        solution: currentSolution,
-        answeredBy,
-      });
+      if (draftIsEmpty) clearDraft();
+      else saveDraft(draftSnapshot(isSolving));
     }, 300);
     return () => window.clearTimeout(id);
+  }, [
+    questionInput,
+    selectedCourseId,
+    operation,
+    uploadedFileName,
+    detected,
+    selectedProblems,
+    isSolving,
+    currentSolution,
+    answeredBy,
+  ]);
+
+  // A phone that switches apps may never run another timer: the tab is frozen and then discarded.
+  // Write the draft at the moment the tab goes away, not 300ms later, so the last word typed is the
+  // word that comes back.
+  useEffect(() => {
+    const flush = () => {
+      if (document.visibilityState !== 'hidden' && document.visibilityState !== 'prerender') return;
+      if (draftIsEmpty) clearDraft();
+      else saveDraft(draftSnapshot(isSolving));
+    };
+    document.addEventListener('visibilitychange', flush);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', flush);
+      window.removeEventListener('pagehide', flush);
+    };
   }, [
     questionInput,
     selectedCourseId,
@@ -1099,19 +1127,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     setFollowUpThread([]);
     // Record the run the instant it starts. A reload one second later still finds the question, and
     // can say the answer was interrupted instead of looking as if nothing had been typed.
-    saveDraft({
-      v: 1,
-      question,
-      courseId: selectedCourseId,
-      operation,
-      uploadedFileName,
-      detected,
-      selected: Array.from(selectedProblems),
-      solving: true,
-      savedAt: Date.now(),
-      solution: currentSolution,
-      answeredBy,
-    });
+    saveDraft({ ...draftSnapshot(true), question });
 
     const matchedDocs = isOpenMath ? [] : retrieveRelevantDocs(activeCourse.id, question);
 
