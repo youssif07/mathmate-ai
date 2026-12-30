@@ -40,7 +40,8 @@ import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } 
 import { CREDIT } from './credit';
 import Account from './Account';
 import { splitProblems } from './lib/splitProblems';
-import { loadDraft, saveDraft, clearDraft, type SolveDraft } from './lib/solveDraft';
+import { loadDraft, saveDraft, saveQuestionNow, clearDraft, type SolveDraft } from './lib/solveDraft';
+import { trackView, savedScrollFor, restoreScroll } from './lib/viewState';
 import { MathText } from './lib/mathText';
 import { SolutionBody, ShareBox, HistoryList } from './History';
 // Every page below is its own download, fetched the first time it is opened. Opening the
@@ -707,9 +708,11 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const draftOnce = useRef<{ read: boolean; draft: SolveDraft | null }>({ read: false, draft: null });
   if (!draftOnce.current.read) draftOnce.current = { read: true, draft: loadDraft() };
   const startDraft = draftOnce.current.draft;
-  // A restored draft says so once, and says plainly when a reload cut off an answer that was running.
-  const [draftNotice, setDraftNotice] = useState<'restored' | 'interrupted' | null>(() =>
-    startDraft ? (startDraft.solving ? 'interrupted' : 'restored') : null
+  // Work that comes back cleanly says nothing: the point is that a browser throwing the tab away
+  // should be invisible. Only a solve that was cut off mid-answer has something to say, because
+  // the answer itself did not arrive.
+  const [draftNotice, setDraftNotice] = useState<'interrupted' | null>(() =>
+    startDraft?.solving ? 'interrupted' : null
   );
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(() => startDraft?.courseId || OPEN_MATH_ID);
@@ -828,6 +831,10 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [selectedProblems, setSelectedProblems] = useState<Set<number>>(
     () => new Set(startDraft?.selected || [])
   );
+  // The follow-up conversation under an answer, restored with the answer it belongs to.
+  const [followUpThread, setFollowUpThread] = useState<{ role: 'student' | 'tutor'; text: string }[]>(
+    () => startDraft?.followUp || []
+  );
 
   // Everything the solver needs to come back to, as one object. Written a moment after each change
   // and immediately when the tab is hidden or thrown away.
@@ -843,6 +850,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     savedAt: Date.now(),
     solution: currentSolution,
     answeredBy,
+    followUp: followUpThread,
   });
   const draftIsEmpty =
     !questionInput.trim() && !uploadedFileName && !currentSolution && detected.length === 0;
@@ -853,7 +861,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     const id = window.setTimeout(() => {
       if (draftIsEmpty) clearDraft();
       else saveDraft(draftSnapshot(isSolving));
-    }, 300);
+    }, 150);
     return () => window.clearTimeout(id);
   }, [
     questionInput,
@@ -865,6 +873,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     isSolving,
     currentSolution,
     answeredBy,
+    followUpThread,
   ]);
 
   // A phone that switches apps may never run another timer: the tab is frozen and then discarded.
@@ -892,7 +901,39 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     isSolving,
     currentSolution,
     answeredBy,
+    followUpThread,
   ]);
+
+  // The question itself, written on every keystroke instead of after a pause. A tab thrown away
+  // while he is still typing the first line used to lose that line; this key is small enough that
+  // writing it on every key costs nothing.
+  useEffect(() => {
+    saveQuestionNow(questionInput);
+  }, [questionInput]);
+
+  // A browser that throws a background tab away reloads the page when it is opened again. The draft
+  // brings the work back; this brings the page back to the same distance down it, with nothing on
+  // screen saying anything happened.
+  useEffect(() => trackView(), []);
+  const scrollRestore = useRef<{ started: boolean; stop: (() => void) | null }>({ started: false, stop: null });
+  useEffect(() => {
+    if (scrollRestore.current.started) return;
+    const begin = () => {
+      if (scrollRestore.current.started) return;
+      scrollRestore.current.started = true;
+      const y = savedScrollFor(window.location.hash);
+      if (y > 0) scrollRestore.current.stop = restoreScroll(y);
+    };
+    // Wait for the role, because a page behind the role guard is a different height; but never wait
+    // so long that a signed-out or guest visit is left at the top.
+    if (roleReady) {
+      begin();
+      return;
+    }
+    const id = window.setTimeout(begin, 700);
+    return () => window.clearTimeout(id);
+  }, [roleReady]);
+  useEffect(() => () => scrollRestore.current.stop?.(), []);
 
   // "Start fresh" in the restored notice: the draft was yesterday's question, so drop it.
   const discardDraft = () => {
@@ -945,7 +986,6 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   // Tier names come from the server in English; the strip shows them in the page language.
   const tierWord = (label: string) =>
     lang === 'ar' ? (label === 'Owner' ? 'المالك' : label === 'Professor' ? 'أستاذ' : label === 'Admin' ? 'مشرف' : label) : label;
-  const [followUpThread, setFollowUpThread] = useState<{ role: 'student' | 'tutor'; text: string }[]>([]);
   const [isFollowingUp, setIsFollowingUp] = useState<boolean>(false);
 
   // Admin state
@@ -2372,22 +2412,12 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   <HistoryIcon className="w-4 h-4 shrink-0 mt-0.5" />
                   <div className="flex-1">
                     <p className="font-semibold">
-                      {draftNotice === 'interrupted'
-                        ? lang === 'ar'
-                          ? 'التحميل قطع الإجابة اللي كانت بتتحل. سؤالك لسه هنا زي ما هو.'
-                          : 'The reload stopped the answer that was running. Your question is still here.'
-                        : lang === 'ar'
-                        ? 'رجّعتلك اللي كنت شغال عليه من المتصفح ده.'
-                        : 'Your work was restored from this browser.'}
+                      {lang === 'ar'
+                        ? 'التحميل قطع الإجابة اللي كانت بتتحل. سؤالك لسه هنا زي ما هو.'
+                        : 'The reload stopped the answer that was running. Your question is still here.'}
                     </p>
                     <p className="mt-0.5 text-indigo-700 dark:text-indigo-300">
-                      {draftNotice === 'interrupted'
-                        ? lang === 'ar'
-                          ? 'اضغط حل عشان تبعته تاني.'
-                          : 'Press Solve to send it again.'
-                        : lang === 'ar'
-                        ? 'السؤال والمادة والإجابة اللي كانت على الشاشة رجعوا زي ما كانوا.'
-                        : 'The question, the course, and the answer you were reading are back as they were.'}
+                      {lang === 'ar' ? 'اضغط حل عشان تبعته تاني.' : 'Press Solve to send it again.'}
                     </p>
                   </div>
                   <button
