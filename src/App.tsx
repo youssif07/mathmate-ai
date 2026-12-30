@@ -872,7 +872,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   // word that comes back.
   useEffect(() => {
     const flush = () => {
-      if (document.visibilityState !== 'hidden' && document.visibilityState !== 'prerender') return;
+      if (document.visibilityState !== 'hidden') return;
       if (draftIsEmpty) clearDraft();
       else saveDraft(draftSnapshot(isSolving));
     };
