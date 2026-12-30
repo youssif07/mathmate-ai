@@ -40,6 +40,7 @@ import { supabase, isSupabaseConfigured, invokeSolve, SESSION_EXPIRED_MESSAGE } 
 import { CREDIT } from './credit';
 import Account from './Account';
 import { splitProblems } from './lib/splitProblems';
+import { loadDraft, saveDraft, clearDraft, type SolveDraft } from './lib/solveDraft';
 import { MathText } from './lib/mathText';
 import { SolutionBody, ShareBox, HistoryList } from './History';
 // Every page below is its own download, fetched the first time it is opened. Opening the
@@ -700,12 +701,23 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   const [shareTargetId, setShareTargetId] = useState<string>('');
   const wantLatestShare = useRef<boolean>(false);
 
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(OPEN_MATH_ID);
-  const [questionInput, setQuestionInput] = useState<string>('');
+  // The solver's work-in-progress, read once from this browser before any of the state below is
+  // created, so a reload or a second tab opens on the question that was being worked on instead of
+  // an empty box. See lib/solveDraft.ts.
+  const draftOnce = useRef<{ read: boolean; draft: SolveDraft | null }>({ read: false, draft: null });
+  if (!draftOnce.current.read) draftOnce.current = { read: true, draft: loadDraft() };
+  const startDraft = draftOnce.current.draft;
+  // A restored draft says so once, and says plainly when a reload cut off an answer that was running.
+  const [draftNotice, setDraftNotice] = useState<'restored' | 'interrupted' | null>(() =>
+    startDraft ? (startDraft.solving ? 'interrupted' : 'restored') : null
+  );
+
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(() => startDraft?.courseId || OPEN_MATH_ID);
+  const [questionInput, setQuestionInput] = useState<string>(() => startDraft?.question || '');
   // The operation chips pick what the solver must DO, and it travels to the server as its own
   // field. Without it the buttons only pasted LaTeX and the model guessed the operation.
-  const [operation, setOperation] = useState<string>('auto');
-  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [operation, setOperation] = useState<string>(() => startDraft?.operation || 'auto');
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(() => startDraft?.uploadedFileName || null);
   const [isSolving, setIsSolving] = useState<boolean>(false);
   // A student watching a greyed button for forty seconds decides the site is broken. Count the
   // seconds out loud and say what is happening, so the wait looks like work instead of a hang.
@@ -729,7 +741,9 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     return () => window.clearInterval(id);
   }, [isSolving]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [currentSolution, setCurrentSolution] = useState<SolutionResult | null>(null);
+  const [currentSolution, setCurrentSolution] = useState<SolutionResult | null>(
+    () => (startDraft?.solution as SolutionResult | null) || null
+  );
   // Arabic re-explanation of the solution on screen. It explains the same steps instead of
   // solving again, and it is cached per solution so a second tap costs nothing.
   const arExplainCache = useRef<Record<string, string>>({});
@@ -796,7 +810,7 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     }
   };
   // Which provider/model actually answered the last solve, straight from the server.
-  const [answeredBy, setAnsweredBy] = useState<string>('');
+  const [answeredBy, setAnsweredBy] = useState<string>(() => startDraft?.answeredBy || '');
   // The owner lane picker: which provider lane answers this account's own questions. "auto" is the
   // normal chain. The server decides whether the value is honoured; this only draws the control.
   const [laneChoice, setLaneChoice] = useState<string>(() => {
@@ -808,8 +822,62 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
   });
   const [laneList, setLaneList] = useState<{ id: string; label: string }[]>([]);
   // Multi-problem PDFs: what the splitter found, what the student kept, and how far the run has got.
-  const [detected, setDetected] = useState<{ index: number; label: string; text: string }[]>([]);
-  const [selectedProblems, setSelectedProblems] = useState<Set<number>>(new Set());
+  const [detected, setDetected] = useState<{ index: number; label: string; text: string }[]>(
+    () => startDraft?.detected || []
+  );
+  const [selectedProblems, setSelectedProblems] = useState<Set<number>>(
+    () => new Set(startDraft?.selected || [])
+  );
+
+  // Keep the draft current: a moment after typing stops, so a long question does not write to
+  // storage on every keystroke, and immediately whenever a solve starts or an answer lands.
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const nothingToKeep =
+        !questionInput.trim() && !uploadedFileName && !currentSolution && detected.length === 0;
+      if (nothingToKeep) {
+        clearDraft();
+        return;
+      }
+      saveDraft({
+        v: 1,
+        question: questionInput,
+        courseId: selectedCourseId,
+        operation,
+        uploadedFileName,
+        detected,
+        selected: Array.from(selectedProblems),
+        solving: isSolving,
+        savedAt: Date.now(),
+        solution: currentSolution,
+        answeredBy,
+      });
+    }, 300);
+    return () => window.clearTimeout(id);
+  }, [
+    questionInput,
+    selectedCourseId,
+    operation,
+    uploadedFileName,
+    detected,
+    selectedProblems,
+    isSolving,
+    currentSolution,
+    answeredBy,
+  ]);
+
+  // "Start fresh" in the restored notice: the draft was yesterday's question, so drop it.
+  const discardDraft = () => {
+    clearDraft();
+    setQuestionInput('');
+    setUploadedFileName(null);
+    setDetected([]);
+    setSelectedProblems(new Set());
+    setCurrentSolution(null);
+    setAnsweredBy('');
+    setErrorMsg(null);
+    setDraftNotice(null);
+  };
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
   const [allowance, setAllowance] = useState<{
     remaining: number;
@@ -1029,6 +1097,21 @@ export default function App({ userEmail = '', onSignOut, role = 'student', roleR
     setErrorMsg(null);
     setIsSolving(true);
     setFollowUpThread([]);
+    // Record the run the instant it starts. A reload one second later still finds the question, and
+    // can say the answer was interrupted instead of looking as if nothing had been typed.
+    saveDraft({
+      v: 1,
+      question,
+      courseId: selectedCourseId,
+      operation,
+      uploadedFileName,
+      detected,
+      selected: Array.from(selectedProblems),
+      solving: true,
+      savedAt: Date.now(),
+      solution: currentSolution,
+      answeredBy,
+    });
 
     const matchedDocs = isOpenMath ? [] : retrieveRelevantDocs(activeCourse.id, question);
 
@@ -2267,6 +2350,45 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
                   </p>
                 )}
               </div>
+
+              {draftNotice && (
+                <div className="flex items-start gap-2 p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 text-xs">
+                  <HistoryIcon className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="flex-1">
+                    <p className="font-semibold">
+                      {draftNotice === 'interrupted'
+                        ? lang === 'ar'
+                          ? 'التحميل قطع الإجابة اللي كانت بتتحل. سؤالك لسه هنا زي ما هو.'
+                          : 'The reload stopped the answer that was running. Your question is still here.'
+                        : lang === 'ar'
+                        ? 'رجّعتلك اللي كنت شغال عليه من المتصفح ده.'
+                        : 'Your work was restored from this browser.'}
+                    </p>
+                    <p className="mt-0.5 text-indigo-700 dark:text-indigo-300">
+                      {draftNotice === 'interrupted'
+                        ? lang === 'ar'
+                          ? 'اضغط حل عشان تبعته تاني.'
+                          : 'Press Solve to send it again.'
+                        : lang === 'ar'
+                        ? 'السؤال والمادة والإجابة اللي كانت على الشاشة رجعوا زي ما كانوا.'
+                        : 'The question, the course, and the answer you were reading are back as they were.'}
+                    </p>
+                  </div>
+                  <button
+                    onClick={discardDraft}
+                    className="underline font-semibold whitespace-nowrap"
+                  >
+                    {lang === 'ar' ? 'ابدأ من جديد' : 'Start fresh'}
+                  </button>
+                  <button
+                    onClick={() => setDraftNotice(null)}
+                    aria-label={lang === 'ar' ? 'إغلاق' : 'Dismiss'}
+                    className="text-indigo-500 hover:text-indigo-700 dark:hover:text-indigo-300"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
 
               <textarea
                 rows={4}
