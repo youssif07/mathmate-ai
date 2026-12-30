@@ -53,8 +53,19 @@ export const invokeSolve = async (body: unknown, opts?: { anonymous?: boolean })
       const { data } = await supabase!.auth.getSession();
       if (data.session?.access_token) return data.session.access_token;
     }
-    const { data } = await supabase!.auth.refreshSession();
-    return data.session?.access_token || '';
+    // A refresh fails on a network blip as readily as on a dead session: the moment a laptop wakes
+    // or a tab regains focus is exactly when the first attempt lands badly. Ask twice before
+    // deciding the session is gone, because deciding wrongly signs the student out and throws away
+    // what they were doing. A refresh the server actually rejects is not retried.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { data, error } = await supabase!.auth.refreshSession();
+      if (data.session?.access_token) return data.session.access_token;
+      const message = String((error && error.message) || '');
+      const transient = !error || /network|fetch|timeout|abort|load failed/i.test(message);
+      if (!transient) break;
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    return '';
   };
 
   const call = async (token: string) =>
