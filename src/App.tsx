@@ -3341,6 +3341,8 @@ ${currentSolution.stepByStep.map((s, i) => `   Step ${i + 1}: ${s}`).join('\n')}
           >
             {lang === 'ar' ? 'المساعدة والدعم' : 'Help & Support'}
           </button>
+          {' · '}
+          <span title={lang === 'ar' ? 'رقم البناء' : 'Build id'}>build {__MM_BUILD__}</span>
         </footer>
         </Suspense>
       </main>
